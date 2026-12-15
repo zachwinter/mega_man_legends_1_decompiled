@@ -1742,3 +1742,108 @@ def test_configure_pc_main_default_build_dirs_for_arch(tmp_path, monkeypatch):
     assert (root / "build/pc-universal/arm64/build.ninja").is_file()
     assert (root / "build/pc-universal/x86_64/build.ninja").is_file()
     assert configure_pc.main(["--platform", "linux", "--arch", "arm64"]) == 2
+
+
+# --- iOS build path (issue #25) -----------------------------------------------------------------------------------------
+
+def _ios_monkeypatch(monkeypatch):
+    monkeypatch.setattr(configure_pc, "resolve_ios_sysroot", lambda sdk: f"/fake/{sdk}.sdk")
+    monkeypatch.setattr(configure_pc, "host_c_compiler", lambda platform=None, env=None: "clang")
+    monkeypatch.setattr(configure_pc, "host_cxx_compiler", lambda platform=None, env=None: "clang++")
+
+
+def ios_generate(tmp_path, monkeypatch, sdk="iphonesimulator"):
+    _ios_monkeypatch(monkeypatch)
+    files = list(dict.fromkeys([*LAUNCHER_TREE, "src/pc/gpu/metal/metal_presenter.mm",
+                                "src/pc/gpu/metal/metal_gpu.mm", "src/pc/gpu/metal/presenter.metal",
+                                "src/pc/gpu/metal/upscaler.metal", "src/pc/gpu/metal/gpu.metal",
+                                "tools/imgui/imgui.cpp"]))
+    build = "build/ios-sim" if sdk == "iphonesimulator" else "build/ios-device"
+    out = io.StringIO()
+    outputs = configure_pc.generate(make_tree(tmp_path, files), build, fake_flags, "build/us/main.elf", out,
+                                    platform="ios", ios_sdk=sdk)
+    return out.getvalue(), outputs, build
+
+
+def test_ios_simulator_generation_uses_ios_flags_metal_and_no_desktop_targets(tmp_path, monkeypatch):
+    text, outputs, build = ios_generate(tmp_path, monkeypatch, "iphonesimulator")
+    flat = unwrap(text)
+    e = edges(text)
+    game = e[f"{build}/obj/src/main/game.o"][2]["cflags"].split()
+    assert "-DPC_IOS=1" in game and "-mmacosx-version-min=11.0" not in game
+    assert game[game.index("-arch") + 1] == "arm64"
+    assert game[game.index("-target") + 1] == "arm64-apple-ios16.0-simulator"
+    assert game[game.index("-isysroot") + 1] == "/fake/iphonesimulator.sdk"
+    # the app is the release-style entry: no desktop root define/launcher, but the SDL3 headers for SDL_main.h.
+    main_flags = e[f"{build}/obj/src/pc/game/pc_main.o"][2]["cflags"].split()
+    assert "-DPC_RELEASE" in main_flags and "-DPC_IOS=1" in main_flags
+    assert not any(f.startswith("-DPC_REPO_ROOT") for f in main_flags) and "-DPC_GAME_LAUNCHER" not in main_flags
+    assert f"-I{build}/sdl3/install/include" in main_flags
+    assert f"{build}/sdl3/install/include/SDL3/SDL.h" in e[f"{build}/obj/src/pc/game/pc_main.o"][1]
+    # Metal presenter and shaders use the iOS Simulator SDK; MetalFX is not linked on the simulator.
+    mm = e[f"{build}/obj/src/pc/gpu/metal/metal_presenter.o"][2]["objcxxflags"].split()
+    assert "-std=gnu++17" in mm and "-target" in mm and mm[mm.index("-target") + 1] == "arm64-apple-ios16.0-simulator"
+    metal_rule = text.split("rule metallib\n", 1)[1].split("\nrule ", 1)[0]
+    assert "build_metal_shader.py --sdk iphonesimulator $in $out" in metal_rule
+    assert e[f"{build}/presenter.metallib"][0] == "metallib"
+    pcg = e[f"{build}/pc_game"]
+    link_rule = text.split("rule linkpcgame\n", 1)[1].split("\nrule ", 1)[0]
+    assert "-framework UIKit" in link_rule and "-framework Metal" in link_rule
+    assert "-Wl,-weak_framework,MetalFX" not in link_rule
+    assert f"--ios-sdk iphonesimulator --deployment-target 16.0" in flat
+    assert "macho_arena.py $out" in link_rule
+    # Dear ImGui is built for iOS but not linked into the app; the desktop programs and release twin are not built.
+    assert f"{build}/libimgui.a" in e
+    imgui_flags = e[f"{build}/obj/tools/imgui/imgui.o"][2]["cxxflags"].split()
+    assert "-std=c++17" in imgui_flags and imgui_flags[imgui_flags.index("-arch") + 1] == "arm64"
+    assert "pc_selftest" not in e and "pc_launcher_demo" not in e and "pc_desktop_entry" not in e
+    assert f"{build}/release/pc_game" not in e and "pc_functest" not in flat
+    assert pcg[0] == "linkpcgame" and pcg[2]["driver"] == "clang++"
+    assert all(o.startswith(build + "/") for o in outputs)
+
+
+def test_ios_device_generation_uses_device_triple_and_weak_metalfx(tmp_path, monkeypatch):
+    text, _, build = ios_generate(tmp_path, monkeypatch, "iphoneos")
+    flat = unwrap(text)
+    e = edges(text)
+    game = e[f"{build}/obj/src/main/game.o"][2]["cflags"].split()
+    assert game[game.index("-target") + 1] == "arm64-apple-ios16.0"
+    assert game[game.index("-isysroot") + 1] == "/fake/iphoneos.sdk"
+    for rule in ("linkpcgame",):
+        cmd = text.split(f"rule {rule}\n", 1)[1].split("\nrule ", 1)[0]
+        assert "-framework UIKit" in cmd and "-Wl,-weak_framework,MetalFX" in cmd
+    assert "--ios-sdk iphoneos --deployment-target 16.0" in flat
+    assert "build_metal_shader.py --sdk iphoneos $in $out" in flat
+
+
+def test_ios_generation_refuses_desktop_only_options(tmp_path, monkeypatch):
+    _ios_monkeypatch(monkeypatch)
+    root = make_tree(tmp_path, [*TREE, "tools/imgui/imgui.cpp"])
+    for kwargs in ({"sanitize": True}, {"callmap": True}):
+        out = io.StringIO()
+        with pytest.raises(configure_pc.SetupError, match="iOS build is not supported"):
+            configure_pc.generate(root, "build/ios-sim", fake_flags, "build/us/main.elf", out, platform="ios",
+                                  ios_sdk="iphonesimulator", **kwargs)
+    assert configure_pc.normalize_platform("ios") == "ios"
+    assert configure_pc.normalize_arch("ios") == "arm64"
+    with pytest.raises(configure_pc.SetupError, match="unsupported iOS architecture"):
+        configure_pc.normalize_arch("ios", "x86_64")
+
+
+def test_ios_resolve_sysroot_rejects_an_unknown_sdk():
+    with pytest.raises(configure_pc.SetupError, match="unsupported iOS SDK"):
+        configure_pc.resolve_ios_sysroot("macosx")
+
+
+def test_ios_main_default_build_dirs_and_sdk_argument(tmp_path, monkeypatch):
+    root = make_tree(tmp_path, [*TREE, "tools/imgui/imgui.cpp"])
+    (root / "build" / "us").mkdir(parents=True)
+    (root / "build" / "us" / "main.elf").write_text("")
+    monkeypatch.setattr(configure_pc, "ROOT", root)
+    monkeypatch.setattr(configure_pc.pc_check, "gcc_flags", lambda r, rel: fake_flags(rel))
+    _ios_monkeypatch(monkeypatch)
+    assert configure_pc.main(["--platform", "ios"]) == 0
+    assert (root / "build/ios-sim/build.ninja").is_file()
+    assert configure_pc.main(["--platform", "ios", "--ios-sdk", "iphoneos"]) == 0
+    assert (root / "build/ios-device/build.ninja").is_file()
+    assert configure_pc.main(["--platform", "darwin", "--ios-sdk", "iphoneos"]) == 2

@@ -1,8 +1,21 @@
 /* Objective-C++ Metal presenter for the software GPU picture (metal_presenter.h). */
 #import <Foundation/Foundation.h>
+#import <TargetConditionals.h>
 #import <Metal/Metal.h>
-#import <MetalFX/MetalFX.h>
 #import <QuartzCore/CAMetalLayer.h>
+
+/* MetalFX ships in the iPhoneOS and macOS SDKs but not in the iPhoneSimulator SDK (Xcode 27), so the simulator
+ * build compiles the presenter without MetalFX and reports it unavailable in the caps probe. */
+#ifndef PC_METALFX
+#if TARGET_OS_OSX || (TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR)
+#define PC_METALFX 1
+#else
+#define PC_METALFX 0
+#endif
+#endif
+#if PC_METALFX
+#import <MetalFX/MetalFX.h>
+#endif
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_filesystem.h>
@@ -552,13 +565,15 @@ static void sync_drawable_size(PcMetalPresenter *p) {
 }
 
 static void query_family(id<MTLDevice> device, char *out, size_t n) {
-    if (@available(macOS 26.0, *)) {
+#if TARGET_OS_OSX || !TARGET_OS_SIMULATOR
+    if (@available(iOS 26.0, macOS 26.0, *)) {
         if ([device supportsFamily:MTLGPUFamilyMetal4]) {
             snprintf(out, n, "metal4");
             return;
         }
     }
-    if (@available(macOS 13.0, *)) {
+#endif
+    if (@available(iOS 16.0, macOS 13.0, *)) {
         if ([device supportsFamily:MTLGPUFamilyMetal3]) {
             snprintf(out, n, "metal3");
             return;
@@ -570,8 +585,10 @@ static void query_family(id<MTLDevice> device, char *out, size_t n) {
         snprintf(out, n, "apple8");
     } else if ([device supportsFamily:MTLGPUFamilyApple7]) {
         snprintf(out, n, "apple7");
+#if TARGET_OS_OSX
     } else if ([device supportsFamily:MTLGPUFamilyMac2]) {
         snprintf(out, n, "mac2");
+#endif
     } else {
         snprintf(out, n, "common");
     }
@@ -596,12 +613,14 @@ static void fill_device_info(id<MTLDevice> device, PcGpuDeviceInfo *info) {
 static void fill_metalfx_probe(id<MTLDevice> device, PcMetalFxProbe *probe) {
     memset(probe, 0, sizeof(*probe));
     if (device == nil) return;
-    if (@available(macOS 13.0, *)) {
+#if PC_METALFX
+    if (@available(iOS 16.0, macOS 13.0, *)) {
         probe->os_supports = 1;
         probe->device_supports_spatial = [MTLFXSpatialScalerDescriptor supportsDevice:device] ? 1 : 0;
         probe->device_supports_temporal = [MTLFXTemporalScalerDescriptor supportsDevice:device] ? 1 : 0;
-        if (@available(macOS 14.4, *)) probe->os_reactive_mask = 1;
+        if (@available(iOS 17.4, macOS 14.4, *)) probe->os_reactive_mask = 1;
     }
+#endif
 }
 
 void pc_metal_query_caps(PcMetalCaps *out) {
@@ -647,7 +666,7 @@ void pc_metal_query_caps(PcMetalCaps *out) {
 
 static void metal_fx_reason(const PcGpuDeviceInfo *info, const PcMetalFxProbe *probe, const char *kind, char *out,
                             size_t n) {
-    if (!probe->os_supports) snprintf(out, n, "needs macOS 13 or later");
+    if (!probe->os_supports) snprintf(out, n, "needs macOS 13 / iOS 16 or later");
     else if (info->vendor == PC_GPU_VENDOR_INTEL) snprintf(out, n, "MetalFX is not supported on Intel GPUs");
     else snprintf(out, n, "graphics device does not support %s", kind);
 }
@@ -1096,7 +1115,11 @@ static int ensure_mfx_scaler(PcMetalPresenter *p, u32 in_w, u32 in_h, u32 out_w,
         p->mfx_tex = nil;
     }
     p->mfx_in_w = p->mfx_in_h = p->mfx_out_w = p->mfx_out_h = 0;
-    if (@available(macOS 13.0, *)) {
+#if !PC_METALFX
+    set_err(err, err_size, "MetalFX is not available in this iOS Simulator build");
+    return -1;
+#else
+    if (@available(iOS 16.0, macOS 13.0, *)) {
         if (![MTLFXSpatialScalerDescriptor supportsDevice:p->device]) {
             set_err(err, err_size, "graphics device does not support MetalFX");
             return -1;
@@ -1134,8 +1157,9 @@ static int ensure_mfx_scaler(PcMetalPresenter *p, u32 in_w, u32 in_h, u32 out_w,
         p->mfx_out_h = out_h;
         return 0;
     }
-    set_err(err, err_size, "MetalFX needs macOS 13 or later");
+    set_err(err, err_size, "MetalFX needs macOS 13 / iOS 16 or later");
     return -1;
+#endif
 }
 
 static int ensure_tex_generic(PcMetalPresenter *p, id<MTLTexture> *tex, u32 *tw, u32 *th, u32 w, u32 h,
@@ -1197,7 +1221,11 @@ static int ensure_mfx_temporal_scaler(PcMetalPresenter *p, u32 in_w, u32 in_h, u
         return 0;
     }
     release_mfx_temporal_scaler(p);
-    if (@available(macOS 13.0, *)) {
+#if !PC_METALFX
+    set_err(err, err_size, "MetalFX is not available in this iOS Simulator build");
+    return -1;
+#else
+    if (@available(iOS 16.0, macOS 13.0, *)) {
         if (![MTLFXTemporalScalerDescriptor supportsDevice:p->device]) {
             set_err(err, err_size, "graphics device does not support MetalFX temporal scaling");
             return -1;
@@ -1219,7 +1247,7 @@ static int ensure_mfx_temporal_scaler(PcMetalPresenter *p, u32 in_w, u32 in_h, u
                 d.outputWidth = out_w;
                 d.outputHeight = out_h;
                 d.autoExposureEnabled = NO;
-                if (@available(macOS 14.4, *)) {
+                if (@available(iOS 17.4, macOS 14.4, *)) {
                     if (try_reactive) {
                         d.reactiveMaskTextureEnabled = YES;
                         d.reactiveMaskTextureFormat = MTLPixelFormatR8Unorm;
@@ -1260,8 +1288,9 @@ static int ensure_mfx_temporal_scaler(PcMetalPresenter *p, u32 in_w, u32 in_h, u
             return 0;
         }
     }
-    set_err(err, err_size, "MetalFX needs macOS 13 or later");
+    set_err(err, err_size, "MetalFX needs macOS 13 / iOS 16 or later");
     return -1;
+#endif
 }
 
 static int encode_temporal_inputs(PcMetalPresenter *p, id<MTLCommandBuffer> cmd, const PcDisplayArea *area,
@@ -1345,12 +1374,18 @@ static int encode_mfx_temporal(PcMetalPresenter *p, id<MTLCommandBuffer> cmd, co
                                p->temporal_reactive_mask, err, err_size) != 0) {
         return -1;
     }
-    if (@available(macOS 13.0, *)) {
+#if !PC_METALFX
+    (void)reset;
+    (void)out_tex;
+    set_err(err, err_size, "MetalFX is not available in this iOS Simulator build");
+    return -1;
+#else
+    if (@available(iOS 16.0, macOS 13.0, *)) {
         id<MTLFXTemporalScaler> scaler = (id<MTLFXTemporalScaler>)p->mfx_temporal_scaler;
         scaler.colorTexture = p->temporal_color_tex;
         scaler.depthTexture = p->temporal_depth_tex;
         scaler.motionTexture = p->temporal_motion_tex;
-        if (@available(macOS 14.4, *)) {
+        if (@available(iOS 17.4, macOS 14.4, *)) {
             if (p->temporal_reactive_mask) scaler.reactiveMaskTexture = p->temporal_reactive_tex;
         }
         scaler.inputContentWidth = in_w;
@@ -1369,8 +1404,9 @@ static int encode_mfx_temporal(PcMetalPresenter *p, id<MTLCommandBuffer> cmd, co
         p->temporal_frame.reset = 0;
         return 0;
     }
-    set_err(err, err_size, "MetalFX needs macOS 13 or later");
+    set_err(err, err_size, "MetalFX needs macOS 13 / iOS 16 or later");
     return -1;
+#endif
 }
 
 /* FSR 1 EASU + RCAS from an RGBA8 Metal texture (the software picture or the R1 GPU display source) into the
@@ -1442,7 +1478,14 @@ static int encode_mfx(PcMetalPresenter *p, id<MTLCommandBuffer> cmd, id<MTLTextu
         return -1;
     }
     if (ensure_mfx_scaler(p, in_w, in_h, (u32)r.w, (u32)r.h, err, err_size) != 0) return -1;
-    if (@available(macOS 13.0, *)) {
+#if !PC_METALFX
+    (void)cmd;
+    (void)input;
+    (void)out_tex;
+    set_err(err, err_size, "MetalFX is not available in this iOS Simulator build");
+    return -1;
+#else
+    if (@available(iOS 16.0, macOS 13.0, *)) {
         id<MTLFXSpatialScaler> scaler = (id<MTLFXSpatialScaler>)p->mfx_scaler;
         scaler.colorTexture = input;
         scaler.inputContentWidth = in_w;
@@ -1452,8 +1495,9 @@ static int encode_mfx(PcMetalPresenter *p, id<MTLCommandBuffer> cmd, id<MTLTextu
         *out_tex = p->mfx_tex;
         return 0;
     }
-    set_err(err, err_size, "MetalFX needs macOS 13 or later");
+    set_err(err, err_size, "MetalFX needs macOS 13 / iOS 16 or later");
     return -1;
+#endif
 }
 
 /* R1 GPU display resolved to an N x N (the scaled VRAM factor) texture of the display area: what an upscaler consumes. */
@@ -1596,10 +1640,15 @@ int pc_metal_presenter_render(PcMetalPresenter *p, const u8 *rgb, u32 w, u32 h, 
 }
 
 static int mfx_spatial_supported(PcMetalPresenter *p) {
-    if (@available(macOS 13.0, *)) {
+#if !PC_METALFX
+    (void)p;
+    return 0;
+#else
+    if (@available(iOS 16.0, macOS 13.0, *)) {
         return [MTLFXSpatialScalerDescriptor supportsDevice:p->device] ? 1 : 0;
     }
     return 0;
+#endif
 }
 
 int pc_metal_presenter_render_gpu_ex(PcMetalPresenter *p, void *color_texture, void *raw_texture, void *depth_texture,

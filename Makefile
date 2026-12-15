@@ -106,6 +106,12 @@ help:
 	@echo "make mac-smoke  headless boot smoke on macOS with a built build/pc/pc_game and your own disc via tools/pc/mac_smoke.py -> game_run.py:"
 	@echo "               DISC=PATH (CUE/BIN or CHD; also MML_DISC), PRESS=\"MOMENT BUTTON[,HOLD]\", PRESS_FILE=FILE, FRAMES=N, TIMEOUT=S, TRACE=1,"
 	@echo "               DUMP=\"...\", LOG=FILE, MAC_SMOKE_ARGS='...'; outputs under build/; needs make mac first; macOS only)"
+	@echo "make ios-sim / ios-device   the iOS arm64 build (issue #25; iOS 16+, static SDL3/libchdr/ImGui, Metal presenter): configure_pc.py"
+	@echo "               --platform ios --ios-sdk iphonesimulator|iphoneos --build-dir build/ios-sim|build/ios-device, then ninja -j\$$PC_JOBS;"
+	@echo "               MAC_METADATA-like snapshot via IOS_METADATA (default config/ps1_metadata.us.json); macOS/Xcode only)"
+	@echo "make ios-app / ios-device-app   the iOS .app bundle (build/ios-sim/Mega Man Legends.app or build/ios-device/...):"
+	@echo "               tools/pc/ios_app.py writes Info.plist/PkgInfo, copies pc_game and the .metallibs, validates the arm64 Mach-O,"
+	@echo "               and ad-hoc signs when codesign is available (IOS_APP_VERSION, IOS_APP_ARGS pass --version/options; macOS only)"
 	@echo "make dist-windows   the Windows release zip (DIST_VERSION=... overrides)"
 	@echo "make dist-linux     the Linux release archive build/dist/mml-pc-<version>-linux-x86_64.tar.gz (DIST_VERSION=... overrides)"
 	@echo "make dist-macos     the macOS release zip build/dist/mml-pc-<version>-macos-arm64.zip (MAC_ARCH=universal ->"
@@ -384,7 +390,11 @@ MAC_TEST_TESTS ?= tests/test_pc_build_macos.py tests/test_pc_macho_arena.py test
 	 tests/test_configure_pc.py tests/test_chd_input.py tests/test_pc_macos_entrypoints.py \
 	 tests/test_pc_presenter.py tests/test_pc_metal_macos.py \
 	 tests/test_pc_gpu_front.py tests/test_pc_gpu_metal.py tests/test_pc_gte_vertices.py \
-	 tests/test_pc_temporal.py tests/test_pc_flicker.py tests/test_pc_cap_policy.py
+	 tests/test_pc_temporal.py tests/test_pc_flicker.py tests/test_pc_cap_policy.py tests/test_pc_ios.py
+IOS_METADATA ?= config/ps1_metadata.us.json
+IOS_APP_VERSION ?=
+IOS_APP_ARGS ?=
+.PHONY: ios-sim ios-device ios-app ios-device-app
 ifeq ($(HOST_OS),Darwin)
 mac-app: mac
 	$(PYTHON) tools/pc/macos_app.py --arch $(mac_arch) --build-dir $(MAC_BUILD_DIR) --out $(MAC_BUILD_DIR) $(if $(MAC_APP_VERSION),--version '$(MAC_APP_VERSION)') $(MAC_APP_ARGS)
@@ -407,6 +417,17 @@ mac-test:
 # Headless boot smoke: preflight the user's CUE/BIN/CHD and the built pc_game, then run game_run.py; no build, no game data.
 mac-smoke:
 	$(PYTHON) tools/pc/mac_smoke.py $(if $(filter-out build/pc,$(MAC_BUILD_DIR)),--program '$(MAC_BUILD_DIR)/pc_game') $(if $(DISC),--disc '$(DISC)') $(if $(PRESS),--press $(PRESS)) $(if $(PRESS_FILE),--press-file '$(PRESS_FILE)') $(if $(FRAMES),--frames $(FRAMES)) $(if $(TIMEOUT),--timeout $(TIMEOUT)) $(if $(LOG),--log '$(LOG)') $(if $(TRACE),--trace-state) $(if $(DUMP),--dump $(DUMP)) $(MAC_SMOKE_ARGS)
+# iOS (issue #25): simulator and device arm64 builds in build/ios-sim and build/ios-device, then the .app bundle.
+ios-sim:
+	$(PYTHON) tools/pc/configure_pc.py --platform ios --ios-sdk iphonesimulator --build-dir build/ios-sim $(if $(wildcard $(IOS_METADATA)),--metadata $(IOS_METADATA))
+	nice -n 19 ninja -f build/ios-sim/build.ninja -j$(PC_JOBS)
+ios-device:
+	$(PYTHON) tools/pc/configure_pc.py --platform ios --ios-sdk iphoneos --build-dir build/ios-device $(if $(wildcard $(IOS_METADATA)),--metadata $(IOS_METADATA))
+	nice -n 19 ninja -f build/ios-device/build.ninja -j$(PC_JOBS)
+ios-app: ios-sim
+	$(PYTHON) tools/pc/ios_app.py --platform simulator --build-dir build/ios-sim $(if $(IOS_APP_VERSION),--version '$(IOS_APP_VERSION)') $(IOS_APP_ARGS)
+ios-device-app: ios-device
+	$(PYTHON) tools/pc/ios_app.py --platform device --build-dir build/ios-device $(if $(IOS_APP_VERSION),--version '$(IOS_APP_VERSION)') $(IOS_APP_ARGS)
 else
 mac-app:
 	@echo "mac-app: macOS-only (builds Mega Man Legends.app)" >&2; exit 2
@@ -420,6 +441,8 @@ mac-test:
 	@echo "mac-test: macOS-only (runs the Darwin runtime/unit test group; use make pc-test on Linux)" >&2; exit 2
 mac-smoke:
 	@echo "mac-smoke: macOS-only (headless boot smoke with a built pc_game on macOS)" >&2; exit 2
+ios-sim ios-device ios-app ios-device-app:
+	@echo "ios-*: macOS-only (iOS Simulator/device builds need Xcode on macOS)" >&2; exit 2
 endif
 
 # The Windows build from Linux (m7-wincfg1; docs/pc-windows.md, "Building"): MinGW-w64, standalone (no `make pc` needed; `make` and

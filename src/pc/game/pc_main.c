@@ -190,6 +190,12 @@
 #include <string.h>
 #include <unistd.h>
 
+#ifdef PC_IOS
+/* SDL3's iOS entry point: main() below becomes SDL_main() and the header provides the real main() that calls
+ * SDL_RunApp()/UIApplicationMain (SDL3 README-ios.md). Only the iOS build defines PC_IOS. */
+#include <SDL3/SDL_main.h>
+#endif
+
 #define EXE_NAME "ROCK_NEO.EXE"
 
 /* The root of the developer outputs (--ramhash, --dump-frame, --audio-wav, --spu-snaps, --save-card, the Jev feed: each confined to
@@ -749,7 +755,148 @@ static int desktop_command(int install) {
 }
 #endif
 
+
+#ifdef PC_IOS
+/* iOS has no command line: synthesize the player arguments instead of desktop CLI args (issue #25). The bundle's
+ * Documents folder is the app sandbox's user-visible folder; a developer copies the local disc image there as
+ * MML.cue (+ MML.bin) or MML.chd, or sets MML_IOS_DISC/MML_IOS_CUE. MML_IOS_HEADLESS=1 runs the headless smoke path,
+ * MML_IOS_FRAMES=N bounds it, MML_IOS_ARGS adds extra arguments (space separated). MML_IOS_PRESENTER /
+ * MML_IOS_GPU_RENDERER default to metal so the spike exercises the Metal presenter and R1 renderer. */
+static char *ios_arg_copy(const char *s) {
+    size_t n = strlen(s) + 1;
+    char *p = (char *)malloc(n);
+    if (p != NULL) {
+        memcpy(p, s, n);
+    }
+    return p;
+}
+
+static char **ios_build_argv(int *argc_out) {
+    static char *args[128];
+    char extra_copy[1024];
+    char doc_cue[PATH_MAX], doc_chd[PATH_MAX];
+    const char *headless = getenv("MML_IOS_HEADLESS");
+    const char *frames = getenv("MML_IOS_FRAMES");
+    const char *disc = getenv("MML_IOS_DISC");
+    const char *extra = getenv("MML_IOS_ARGS");
+    int headless_on = headless != NULL && strcmp(headless, "1") == 0;
+    int n = 0, extra_has_disc = 0, i;
+    char *save = NULL;
+
+#define IOS_ADD_ARG(value) do { \
+        if (n < (int)(sizeof(args) / sizeof(args[0])) - 1 && (value) != NULL) { \
+            char *copy = ios_arg_copy(value); \
+            if (copy != NULL) args[n++] = copy; \
+        } \
+    } while (0)
+
+    IOS_ADD_ARG("pc_game");
+    IOS_ADD_ARG("--play");
+    if (headless_on) {
+        IOS_ADD_ARG("--headless");
+        IOS_ADD_ARG("--no-audio");
+    } else {
+        const char *presenter = getenv("MML_IOS_PRESENTER");
+        const char *gpu = getenv("MML_IOS_GPU_RENDERER");
+        const char *upscaler = getenv("MML_IOS_UPSCALER");
+        const char *quality = getenv("MML_IOS_UPSCALE_QUALITY");
+        const char *scale = getenv("MML_IOS_SCALE");
+        if (presenter == NULL || presenter[0] == 0) presenter = "metal";
+        if (gpu == NULL || gpu[0] == 0) gpu = "metal";
+        if (strcmp(presenter, "none") != 0) {
+            IOS_ADD_ARG("--presenter");
+            IOS_ADD_ARG(presenter);
+        }
+        if (strcmp(gpu, "none") != 0) {
+            IOS_ADD_ARG("--gpu-renderer");
+            IOS_ADD_ARG(gpu);
+        }
+        if (upscaler != NULL && upscaler[0] != 0) {
+            IOS_ADD_ARG("--upscaler");
+            IOS_ADD_ARG(upscaler);
+        }
+        if (quality != NULL && quality[0] != 0) {
+            IOS_ADD_ARG("--upscale-quality");
+            IOS_ADD_ARG(quality);
+        }
+        if (scale != NULL && scale[0] != 0) {
+            IOS_ADD_ARG("--scale");
+            IOS_ADD_ARG(scale);
+        }
+    }
+    if (extra != NULL && extra[0] != 0 && strlen(extra) < sizeof(extra_copy)) {
+        char *tok;
+        memcpy(extra_copy, extra, strlen(extra) + 1);
+        for (i = 0, tok = strtok_r(extra_copy, " \t", &save); tok != NULL; i++, tok = strtok_r(NULL, " \t", &save)) {
+            if (strcmp(tok, "--cue") == 0 || strcmp(tok, "--chd") == 0) {
+                extra_has_disc = 1;
+            }
+        }
+    }
+    if (!extra_has_disc) {
+        if (disc != NULL && disc[0] != 0) {
+            /* explicit path */
+        } else if ((disc = getenv("MML_IOS_CUE")) == NULL || disc[0] == 0) {
+            const char *home = getenv("HOME");
+            disc = NULL;
+            if (home != NULL && home[0] != 0) {
+                snprintf(doc_cue, sizeof(doc_cue), "%s/Documents/MML.cue", home);
+                snprintf(doc_chd, sizeof(doc_chd), "%s/Documents/MML.chd", home);
+                if (access(doc_cue, R_OK) == 0) {
+                    disc = doc_cue;
+                } else if (access(doc_chd, R_OK) == 0) {
+                    disc = doc_chd;
+                }
+            }
+        }
+        if (disc != NULL && disc[0] != 0) {
+            size_t len = strlen(disc);
+            int is_chd = len >= 4 && strcmp(disc + len - 4, ".chd") == 0;
+            IOS_ADD_ARG(is_chd ? "--chd" : "--cue");
+            IOS_ADD_ARG(disc);
+        }
+    }
+    if (frames != NULL && frames[0] != 0) {
+        IOS_ADD_ARG("--frames");
+        IOS_ADD_ARG(frames);
+    }
+    if (extra != NULL && extra[0] != 0 && strlen(extra) < sizeof(extra_copy)) {
+        char *tok;
+        memcpy(extra_copy, extra, strlen(extra) + 1);
+        save = NULL;
+        for (tok = strtok_r(extra_copy, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+            IOS_ADD_ARG(tok);
+        }
+    }
+    if (getenv("MML_IOS_CARD1") != NULL && getenv("MML_IOS_CARD1")[0] != 0) {
+        IOS_ADD_ARG("--card1");
+        IOS_ADD_ARG(getenv("MML_IOS_CARD1"));
+        if (getenv("MML_IOS_CARD1_SCRATCH") != NULL && strcmp(getenv("MML_IOS_CARD1_SCRATCH"), "1") == 0) {
+            IOS_ADD_ARG("--card1-scratch");
+        }
+    }
+    fprintf(stderr, "pc_game: ios args:");
+    for (i = 0; i < n; i++) {
+        fprintf(stderr, " %s", args[i]);
+    }
+    fprintf(stderr, "\n");
+#undef IOS_ADD_ARG
+    *argc_out = n;
+    return args;
+}
+#endif
+
 int main(int argc, char **argv) {
+#ifdef PC_IOS
+    {
+        int ios_argc = 0;
+        char **ios_argv = ios_build_argv(&ios_argc);
+        if (ios_argc > 0) {
+            argc = ios_argc;
+            argv = ios_argv;
+        }
+    }
+#endif
 #ifdef PC_GAME_LAUNCHER
     if (argc == 2 && (strcmp(argv[1], "--install-desktop") == 0 || strcmp(argv[1], "--uninstall-desktop") == 0)) {
         return desktop_command(strcmp(argv[1], "--install-desktop") == 0);

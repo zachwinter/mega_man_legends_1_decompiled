@@ -685,6 +685,16 @@ DARWIN_LINK_FLAGS = ["-Wl,-U,_Sound_queue_command", "-Wl,-U,_func_80051B68", "-W
 # macOS 11/12 can run with MetalFX greyed out; the presenter checks @available(macOS 13.0, *) + supportsDevice:.
 DARWIN_METAL_LINK_FLAGS = ["-framework", "Metal", "-framework", "Foundation", "-framework", "QuartzCore",
                            "-Wl,-weak_framework,MetalFX"]
+# iOS (issue #25): arm64 only, minimum iOS 16.0; UIKit is the window system, MetalFX is weak-linked like on macOS.
+IOS_SDKS = ("iphonesimulator", "iphoneos")
+IOS_ARCHS = ("arm64",)
+IOS_MIN_VERSION = "16.0"
+IOS_BUILD_DIRS = {"iphonesimulator": "build/ios-sim", "iphoneos": "build/ios-device"}
+IOS_PC_FLAGS = DARWIN_PC_FLAGS + ["-DPC_IOS=1"]
+# The iPhoneSimulator SDK has no MetalFX.framework, so only the device slice links it (weakly).
+IOS_METAL_LINK_FLAGS = ["-framework", "Metal", "-framework", "Foundation", "-framework", "QuartzCore",
+                        "-framework", "UIKit"]
+IOS_DEVICE_METAL_LINK_FLAGS = IOS_METAL_LINK_FLAGS + ["-Wl,-weak_framework,MetalFX"]
 # macOS architecture selection (issue #24): a single slice (arm64 by default in the Makefile), or a universal arm64+x86_64
 # build made from two clean per-architecture slice trees (build/pc-universal/{arm64,x86_64}) and lipo'd at the top level.
 DARWIN_ARCHS = ("arm64", "x86_64")
@@ -733,21 +743,30 @@ def host_platform():
 
 
 def normalize_platform(platform=None):
-    """`linux` or `darwin` from an explicit option/argument, or the host's own platform when None."""
+    """`linux`, `darwin` or `ios` from an explicit option/argument, or the host's own platform when None."""
     if platform is None:
         return host_platform()
     p = str(platform).strip().lower()
     if p in ("darwin", "macos", "mac", "osx"):
         return "darwin"
+    if p in ("ios", "iphoneos", "iphonesimulator"):
+        return "ios"
     if p == "linux":
         return "linux"
-    raise SetupError(f"unsupported platform {platform!r} (expected linux or darwin)")
+    raise SetupError(f"unsupported platform {platform!r} (expected linux, darwin or ios)")
 
 
 def normalize_arch(platform=None, arch=None):
-    """`arm64`, `x86_64` or `universal` for the Darwin build; None on Linux/Windows. A missing Darwin arch joins the host
-    architecture (`arm64` on Apple silicon, `x86_64` on Intel)."""
+    """`arm64`, `x86_64` or `universal` for the Darwin build, `arm64` for iOS, None on Linux/Windows. A missing Darwin
+    arch joins the host architecture (`arm64` on Apple silicon, `x86_64` on Intel)."""
     platform = normalize_platform(platform)
+    if platform == "ios":
+        if arch is None or str(arch).strip() == "":
+            return "arm64"
+        a = str(arch).strip().lower()
+        if a not in IOS_ARCHS:
+            raise SetupError(f"unsupported iOS architecture {arch!r} (expected arm64)")
+        return a
     if arch is None or str(arch).strip() == "":
         if platform != "darwin":
             return None
@@ -768,10 +787,32 @@ def darwin_arch_flags(arch):
     return []
 
 
+def resolve_ios_sysroot(sdk):
+    """The `xcrun --sdk <sdk> --show-sdk-path` directory for an iOS SDK (`iphonesimulator` or `iphoneos`)."""
+    if sdk not in IOS_SDKS:
+        raise SetupError(f"unsupported iOS SDK {sdk!r} (expected iphonesimulator or iphoneos)")
+    xcrun = shutil.which("xcrun")
+    if xcrun is None:
+        raise SetupError("building for iOS needs Xcode's xcrun")
+    r = subprocess.run([xcrun, "--sdk", sdk, "--show-sdk-path"], capture_output=True, text=True)
+    path = r.stdout.strip()
+    if r.returncode != 0 or not path or not Path(path).is_dir():
+        raise SetupError(f"xcrun --sdk {sdk} --show-sdk-path failed: {r.stderr.strip() or path or 'no path'}")
+    return path
+
+
+def ios_arch_flags(arch, sdk, sysroot):
+    """The clang/ld target flags for an iOS slice: the simulator triple carries the -simulator suffix."""
+    if arch not in IOS_ARCHS:
+        return []
+    suffix = "-simulator" if sdk == "iphonesimulator" else ""
+    return ["-arch", arch, "-target", f"{arch}-apple-ios{IOS_MIN_VERSION}{suffix}", "-isysroot", sysroot]
+
+
 def host_c_compiler(platform=None, env=None):
     """The C compiler: `gcc` on Linux; on Darwin $CC when set, else Apple's clang, else cc."""
     platform = normalize_platform(platform)
-    if platform != "darwin":
+    if platform not in ("darwin", "ios"):
         return "gcc"
     env = os.environ if env is None else env
     cc = (env.get("CC") or "").strip()
@@ -786,7 +827,7 @@ def host_c_compiler(platform=None, env=None):
 def host_cxx_compiler(platform=None, env=None):
     """The C++ compiler: `g++` on Linux; on Darwin $CXX when set, else Apple's clang++, else c++."""
     platform = normalize_platform(platform)
-    if platform != "darwin":
+    if platform not in ("darwin", "ios"):
         return "g++"
     env = os.environ if env is None else env
     cxx = (env.get("CXX") or "").strip()
@@ -992,7 +1033,7 @@ def repo_root_define(root):
 
 
 def generate(root, build_dir, flags_of, elf, out, sanitize=False, repo_root=None, callmap=False, platform=None,
-             metadata=None, arch=None):
+             metadata=None, arch=None, ios_sdk=None):
     """Write the ninja file for the tree `root` into the text stream `out`. `build_dir`: repo-relative (posix);
     `flags_of(rel)`: the unit's preprocessor flags (VERSION_PC form) of a game source; `elf`: the matching build's main
     ELF (repo-relative; unused with `metadata`); `metadata`: a PS1 metadata snapshot path (repo-relative or absolute) or
@@ -1008,8 +1049,10 @@ def generate(root, build_dir, flags_of, elf, out, sanitize=False, repo_root=None
         if sanitize or callmap:
             raise SetupError("a universal macOS build is not supported with --sanitize or --callmap")
         return _generate_universal(root, build_dir, flags_of, elf, out, repo_root=repo_root, metadata=metadata)
+    if platform == "ios" and (sanitize or callmap):
+        raise SetupError("the iOS build is not supported with --sanitize or --callmap")
     return _generate_single(root, build_dir, flags_of, elf, out, sanitize=sanitize, repo_root=repo_root,
-                            callmap=callmap, platform=platform, metadata=metadata, arch=arch)
+                            callmap=callmap, platform=platform, metadata=metadata, arch=arch, ios_sdk=ios_sdk)
 
 
 def _generate_universal(root, build_dir, flags_of, elf, out, repo_root=None, metadata=None):
@@ -1101,14 +1144,21 @@ def _generate_universal(root, build_dir, flags_of, elf, out, repo_root=None, met
 
 
 def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_root=None, callmap=False, platform=None,
-                     metadata=None, arch=None, emit_phony=True):
+                     metadata=None, arch=None, emit_phony=True, ios_sdk=None):
     """Write one architecture's (or the host's) ninja file; `emit_phony` is false for a universal slice, whose
     top-level build owns `libs`, `pc` and the default target."""
     b = build_dir.rstrip("/")
     platform = normalize_platform(platform)
     arch = normalize_arch(platform, arch)
     darwin = platform == "darwin"
-    arch_flags = darwin_arch_flags(arch) if darwin else []
+    ios = platform == "ios"
+    apple = darwin or ios
+    if ios:
+        ios_sdk = ios_sdk or "iphonesimulator"
+        ios_sysroot = resolve_ios_sysroot(ios_sdk)
+    else:
+        ios_sysroot = None
+    arch_flags = darwin_arch_flags(arch) if darwin else (ios_arch_flags(arch, ios_sdk, ios_sysroot) if ios else [])
     cc = host_c_compiler(platform)
     cxx = host_cxx_compiler(platform)
     if metadata is not None:
@@ -1122,22 +1172,24 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
     meta_cmd = shlex.quote(metadata) if meta_mode else ""
     ovl_dir = None if meta_mode else (Path(elf).parent / "ovl").as_posix()   # the matching build's overlay ELFs and payloads
     sdl = SAN_SDL_DIR if sanitize or callmap else f"{b}/sdl3"     # the call-map tree shares the normal install too
-    pc_flags = (DARWIN_PC_FLAGS if darwin else PC_FLAGS) + arch_flags + (SAN_FLAGS if sanitize else [])
-    link_flags = ((DARWIN_LINK_FLAGS + DARWIN_METAL_LINK_FLAGS + arch_flags) if darwin else LINK_FLAGS) + (SAN_LINK_FLAGS if sanitize else [])
-    gc_flag = "-Wl,-dead_strip" if darwin else "-Wl,--gc-sections"
-    strip_debug_flag = "-Wl,-S" if darwin else "-Wl,--strip-debug"
-    # GNU ld linker scripts and archive groups do not exist on Mach-O. On Darwin syms.o carries the arena provider and the
+    pc_flags = ((IOS_PC_FLAGS if ios else DARWIN_PC_FLAGS) if apple else PC_FLAGS) + arch_flags + (SAN_FLAGS if sanitize else [])
+    apple_metal_link = ((IOS_DEVICE_METAL_LINK_FLAGS if ios_sdk == "iphoneos" else IOS_METAL_LINK_FLAGS) if ios
+                        else DARWIN_METAL_LINK_FLAGS)
+    link_flags = ((DARWIN_LINK_FLAGS + apple_metal_link + arch_flags) if apple else LINK_FLAGS) + (SAN_LINK_FLAGS if sanitize else [])
+    gc_flag = "-Wl,-dead_strip" if apple else "-Wl,--gc-sections"
+    strip_debug_flag = "-Wl,-S" if apple else "-Wl,--strip-debug"
+    # GNU ld linker scripts and archive groups do not exist on Mach-O. On Darwin/iOS syms.o carries the arena provider and the
     # data symbols; a program without data symbols links arena_macho.o ($arena) as its provider. The provider must be the
-    # first input (Mach-O lays out sections in the order the first input defines them), so on Darwin it goes before $objs.
+    # first input (Mach-O lays out sections in the order the first input defines them), so on Apple it goes before $objs.
     # Apple ld has no linker-script ASSERT, so a post-link step checks the layout, guard page, g_arena and 16 MiB bound.
-    post_link = f" && {PYTHON} tools/pc/macho_arena.py $out" if darwin else ""
-    syms_arg_prefix = "$syms" if darwin else ""
-    syms_arg_suffix = "" if darwin else "$syms"
-    arena_arg_syms = "" if darwin else f"-T {ARENA_LD}"          # the symbol link on Linux also takes arena.ld
-    arena_arg_prefix = "$arena" if darwin else ""
-    arena_arg_plain = "" if darwin else f"-T {ARENA_LD}"
-    plain_arena_prefix = "$arena" if darwin else ""              # linkplain: Linux has no -T script, Darwin still needs the provider
-    libs_group = "$libs" if darwin else "-Wl,--start-group $libs -Wl,--end-group"
+    post_link = f" && {PYTHON} tools/pc/macho_arena.py $out" if apple else ""
+    syms_arg_prefix = "$syms" if apple else ""
+    syms_arg_suffix = "" if apple else "$syms"
+    arena_arg_syms = "" if apple else f"-T {ARENA_LD}"          # the symbol link on Linux also takes arena.ld
+    arena_arg_prefix = "$arena" if apple else ""
+    arena_arg_plain = "" if apple else f"-T {ARENA_LD}"
+    plain_arena_prefix = "$arena" if apple else ""              # linkplain: Linux has no -T script, Apple still needs the provider
+    libs_group = "$libs" if apple else "-Wl,--start-group $libs -Wl,--end-group"
     sdl_install = f"{sdl}/install"
     sdl_stamp = [f"{sdl_install}/lib/libSDL3.a", f"{sdl_install}/include/SDL3/SDL.h",
                  f"{sdl_install}/lib/pkgconfig/sdl3.pc"]
@@ -1147,6 +1199,12 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
         raise SetupError("no PC-built sources under src/")
     if callmap and sanitize:
         raise SetupError("--callmap and --sanitize are separate trees")
+    if ios:
+        # issue #25: the iOS spike builds the game program, its archives, Dear ImGui and the Metal shaders only; the
+        # host-side test programs are desktop/Linux executables and stay out of the iOS tree.
+        selftest = gputest = gpusoft = gtetest = cdtest = cdcheck = xatest = xacheck = xaplay = []
+        padtest = padinput = datatest = datacheck = santest = threadtest = libgtetest = sndtest = sputest = []
+        videotest = functest = cardtest = []
 
     n = ninja_syntax.Writer(out, width=120)
     n.comment("generated by tools/pc/configure_pc.py: do not edit")
@@ -1156,11 +1214,13 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
     from build_libchdr import ARCHIVES
     chdr_libs = [f"{chdr_dir}/{name}" for name in ARCHIVES]
     n.variable("chdr", " ".join(chdr_libs))
-    if darwin:
+    if apple:
         n.variable("arena", f"{b}/arena_macho.o")
     # CMake can leave all four archives untouched when an outer build input changes.
     chdr_rule = f"{PYTHON} tools/pc/build_libchdr.py --build {chdr_dir} "
-    if darwin:
+    if ios:
+        chdr_rule += f"--ios-sdk {ios_sdk} --deployment-target {IOS_MIN_VERSION} "
+    elif darwin:
         chdr_rule += f"--arch {arch} --deployment-target {DARWIN_MIN_VERSION} "
     chdr_rule += f"{'--sanitize ' if sanitize else ''}-j $${{PC_JOBS:-{JOBS}}}"
     n.rule("chdr", command=chdr_rule, description="LIBCHDR (static, bundled codecs)", restat=True)
@@ -1168,14 +1228,15 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
            description="CC $in")
     n.rule("cxx", command=f"{cxx} $cxxflags -MMD -MF $out.d -c $in -o $out", depfile="$out.d", deps="gcc",
            description="CXX $in")
-    if darwin:
+    if apple:
         n.rule("objcxx", command=f"{cxx} $objcxxflags -MMD -MF $out.d -c $in -o $out", depfile="$out.d", deps="gcc",
                description="OBJCXX $in")
         n.rule("objc", command=f"{cc} $objcflags -MMD -MF $out.d -c $in -o $out", depfile="$out.d", deps="gcc",
                description="OBJC $in")
-        n.rule("metallib", command=f"{PYTHON} {METAL_SHADER_SCRIPT} $in $out", description="METAL $out")
+        metal_sdk = f"--sdk {ios_sdk} " if ios else ""
+        n.rule("metallib", command=f"{PYTHON} {METAL_SHADER_SCRIPT} {metal_sdk}$in $out", description="METAL $out")
     n.rule("ar", command="rm -f $out && ar rcs $out $in", description="AR $out")
-    if darwin:
+    if apple:
         asm_flags = " ".join(arch_flags)
         n.rule("asm", command=f"{cc} {asm_flags} -c $in -o $out".replace("  ", " "), description="AS $in")
     # an overlay: ld -r of its objects, every symbol it defines (and every reference to a function of its own ELF) prefixed <id>__
@@ -1185,20 +1246,22 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
         n.rule("ovlink", command=f"{PYTHON} tools/pc/ovl_link.py --id $id --elf $elf --out $out $in", description="OVL $id")
     # the overlays' second link names (config/link_aliases.us.txt, tools/ovl_symbols.py): the same file the PS1 overlay links read
     if meta_mode:
-        if darwin:
+        if apple:
             n.rule("gensyms", command=f"{PYTHON} tools/pc/gen_syms.py --metadata {meta_cmd} --format macho --nm nm --out $out $in",
                    description="GEN $out")
         else:
             n.rule("gensyms", command=f"{PYTHON} tools/pc/gen_syms.py --metadata {meta_cmd} --out $out $in",
                    description="GEN $out")
-    elif darwin:
+    elif apple:
         n.rule("gensyms", command=f"{PYTHON} tools/pc/gen_syms.py --elf {elf} --aliases {LINK_ALIASES} --format macho --nm nm --out $out $ovl_elfs $in",
                description="GEN $out")
     else:
         n.rule("gensyms", command=f"{PYTHON} tools/pc/gen_syms.py --elf {elf} --aliases {LINK_ALIASES} --out $out $ovl_elfs $in",
                description="GEN $out")
     sdl_rules = f"{PYTHON} tools/pc/build_sdl3.py --src bin/sdl3-src --build {sdl}"
-    if darwin:
+    if ios:
+        sdl_rules += f" --ios-sdk {ios_sdk} --deployment-target {IOS_MIN_VERSION}"
+    elif darwin:
         sdl_rules += f" --arch {arch} --deployment-target {DARWIN_MIN_VERSION}"
     sdl_rules += f" -j $${{PC_JOBS:-{JOBS}}}"
     n.rule("sdl3", command=sdl_rules,
@@ -1239,14 +1302,14 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
     # Debug_text_format_number (the number formatter) is replaced by Debug_text_append's test double, src/pc/functest/Debug_text_append.c: the formatter is defined in the
     # same object as its caller, which `ld --wrap` does not reach, so a functest-only compilation of that source (-fno-inline) goes into the test
     # link with the symbol weakened (objcopy) and the test file's strong definition wins; the game's own object is the normal one
-    if not darwin:
+    if not apple:
         n.rule("weaken", command="objcopy --weaken-symbol=$sym $alias $in $out", description="WEAKEN $sym in $in")
     # HEAD alone need not change any object. Check provenance on every Ninja run;
     # restat keeps the existing binary/stamp when the build state is unchanged.
     n.rule("buildstate", command=f"{PYTHON} tools/pc/build_rev.py --state $out", description="REV $out", restat=True)
     # --wrap=func_80049C54, Actor_probe_player_direction, Stage_pickup_drop_row (Math_steer_direction is a FUNCTEST_DOUBLES entry since m7-userpath18) the nine callees of st05's `Stg_entry_setup` (was `func_801008F4`) (st05_Stg_entry_setup_dbl.c), the three of st00's Stg_actor_back_off_and_fire not in FUNCTEST_GEN_WRAPS (func_8002FEA4, func_8001A050 and, through the real Stg_actor_spawn_shot (was func_80104078), func_80031518; func_8004B414 and func_80048E6C are in both, one wrapper with its own hook and the generic one; st00_Stg_actor_back_off_and_fire.c) and FUNCTEST_GEN_WRAPS (the callees of st05's Stg_step_title_continue, St05_step_phase_object_frame and St05_init_kind0_stage_object, st05_Stg_step_title_continue.c, st05_St05_step_phase_object_frame.c, st05_St05_init_kind0_stage_object.c): hooks for a test that replaces a callee (src/pc/functest/wraps.c): without a hook the wrapper calls the
     # real function, so every other test sees the callee as before
-    if not darwin:       # pc_functest is Linux-only (like Windows): GNU ld --wrap/objcopy, docs/pc-windows.md dependency 22
+    if not apple:       # pc_functest is Linux-only (like Windows): GNU ld --wrap/objcopy, docs/pc-windows.md dependency 22
         n.rule("linkfunctest", command=f"gcc {' '.join(link_flags)} -Wl,--gc-sections {' '.join('-Wl,--wrap=' + w for w in FUNCTEST_FIXED_WRAPS)} {' '.join('-Wl,--wrap=' + w for w in FUNCTEST_GEN_WRAPS)} {' '.join('-Wl,--wrap=' + w for w in FUNCTEST_HIT_WRAPS)} {' '.join('-Wl,--wrap=' + w for w in FUNCTEST_FX_WRAPS)} -o $out $objs -Wl,--start-group $libs -Wl,--end-group $chdr "
                                        f"$syms -T {ARENA_LD} " + ("-T src/pc/functest/san_large.ld " if sanitize else "") + "-lm"
                                        # the build revision beside the binary (m7-farmid1fix: functest_farm.py's verdict names it only for this binary's hash)
@@ -1263,7 +1326,7 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
     n.rule("linksdl", command=_join(cc, " ".join(link_flags), "-o $out", arena_arg_prefix, "$objs $libs $chdr",
                                     arena_arg_plain, f"$$({sdl_pc}) -lm") + post_link,
            description="LINK $out")
-    if darwin:
+    if apple:
         # system libc++/clang++: no static-libstdc++/static-libgcc (Linux-only), no archive groups on Mach-O; the arena
         # provider is the object $arena (programs that define no PRIM_BUF still need its g_arena/g_arena_end layout)
         n.rule("launcher_link", command=_join(cxx, " ".join(link_flags), gc_flag, "-o $out", "$arena", "$in", "$libs", "$chdr",
@@ -1273,7 +1336,7 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
                f"-Wl,--gc-sections -o $out $in -Wl,--start-group $libs -Wl,--end-group $chdr "
                f"$$({sdl_pc}) -lm", description="LINK $out")
     n.rule("copy_notice", command="cp $in $out", description="NOTICE $out")
-    if not darwin:
+    if not apple:
         n.rule("desktop_entry", command="$in $dir $exec", description="DESKTOP $dir")
     # a committed file's bytes as a generated C array under build/ (the launcher banner, docs/images/banner.jpg)
     n.rule("embed", command=f"{PYTHON} tools/pc/embed_file.py $in $out $symbol", description="EMBED $out")
@@ -1283,7 +1346,7 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
 
     def edge(out_, rule, inputs, **kw):
         if rule.startswith("link") or rule == "launcher_link":
-            kw["implicit"] = [*kw.get("implicit", []), *chdr_libs, *(["tools/pc/macho_arena.py"] if darwin else [])]
+            kw["implicit"] = [*kw.get("implicit", []), *chdr_libs, *(["tools/pc/macho_arena.py"] if apple else [])]
         n.build(out_, rule, inputs, **kw)
         outputs.append(out_)
         return out_
@@ -1309,7 +1372,7 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
     problems = check_wrap_reach(root, game)
     if problems:
         raise SetupError("the functest link wraps a function that is C and called where --wrap cannot reach it:\n  " + "\n  ".join(problems))
-    callmap_flags = DARWIN_CALLMAP_FLAGS if darwin else CALLMAP_FLAGS
+    callmap_flags = DARWIN_CALLMAP_FLAGS if apple else CALLMAP_FLAGS
     game_objs = objects(main_game, lambda rel: game_cflags(flags_of(rel), pc_flags) + (callmap_flags if callmap else []))
     # the overlays: the same flags, one linked object per overlay with its symbols prefixed (the 2,947 names the windows share cannot
     # clash), all in libpcovl.a; the closure's tables and stubs name them by the prefixed symbols
@@ -1334,13 +1397,13 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
     # macOS Objective-C++/Objective-C sources (the Metal presenter): only Darwin has these build rules; Linux/Windows
     # never see Metal headers, sources or frameworks.
     metal_objs = []
-    if darwin:
+    if apple:
         metal_dir = root / METAL_DIR
         metal_sources = sorted(p.relative_to(root).as_posix() for p in metal_dir.rglob("*") if p.suffix in (".mm", ".m")) if metal_dir.is_dir() else []
         for rel in metal_sources:
             suffix = Path(rel).suffix
             base_fl = [f for f in rt_flags if not f.startswith("-std=")]
-            fl = base_fl + (["-std=gnu++17"] if suffix == ".mm" else ["-std=gnu17"]) + [f"-I{sdl_install}/include", "-mmacosx-version-min=11.0"]
+            fl = base_fl + (["-std=gnu++17"] if suffix == ".mm" else ["-std=gnu17"]) + [f"-I{sdl_install}/include"]
             rule = "objcxx" if suffix == ".mm" else "objc"
             var = "objcxxflags" if suffix == ".mm" else "objcflags"
             metal_objs.append(edge(f"{b}/obj/{Path(rel).with_suffix('').as_posix()}.o", rule, rel,
@@ -1366,11 +1429,15 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
     san_objs = objects(santest, lambda rel: rt_flags) if sanitize else []
     tht_objs = objects(threadtest, lambda rel: rt_flags)
     launcher = "src/pc/launcher"
-    with_launcher = not callmap and (root / launcher / "launcher.cpp").is_file()
-    pcg_objs = objects(pcgame, lambda rel: rt_flags + [root_define] +
-                       (["-DPC_GAME_LAUNCHER"] if with_launcher else []))
+    with_launcher = not callmap and not ios and (root / launcher / "launcher.cpp").is_file()
+    ios_imgui = ios and not callmap and (root / "tools/imgui/imgui.cpp").is_file()
+    # The iOS program is the release-style entry (no checkout path in PC_REPO_ROOT; pc_main finds its bundle folder through
+    # SDL_GetBasePath) and includes SDL_main.h, so it takes the SDL3 headers. Desktop developer builds keep PC_REPO_ROOT.
+    pcgame_flags = rt_flags + (["-DPC_RELEASE", f"-I{sdl_install}/include"] if ios else [root_define])
+    pcg_objs = objects(pcgame, lambda rel: pcgame_flags + (["-DPC_GAME_LAUNCHER"] if with_launcher else []),
+                       order_only=sdl_stamp[1] if ios else None)
     release_objs = []
-    if pcgame and not sanitize and not callmap:
+    if pcgame and not sanitize and not callmap and not ios:
         # PCGAME_RELEASE's own objects: no root define, -DPC_RELEASE (pc_main.c finds its root at start-up through SDL_GetBasePath)
         for rel in pcgame:
             fl = rt_flags + ["-DPC_RELEASE", f"-I{sdl_install}/include"] + (["-DPC_GAME_LAUNCHER"] if with_launcher else [])
@@ -1389,7 +1456,7 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
     # then expected[16] |= 2). Keep fixture setup intact; game objects and
     # their functest-only doubles retain their ordinary optimization flags.
     # pc_functest (and its fixture-only GCC flags) is Linux-only, like the Windows build's (docs/pc-windows.md, dependency 22)
-    fnt_objs = objects(functest, lambda rel: rt_flags + ["-mcmodel=medium", "-fno-dse"]) if not darwin else []
+    fnt_objs = objects(functest, lambda rel: rt_flags + ["-mcmodel=medium", "-fno-dse"]) if not apple else []
     crt_objs = objects(cardtest, lambda rel: rt_flags + [root_define])     # the host-side part works in build/pc/cardtest-work
     vdt_objs = objects(videotest, lambda rel: rt_flags + [root_define, f"-I{sdl_install}/include"], order_only=sdl_stamp[1])
     n.newline()
@@ -1400,14 +1467,14 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
     sdl_lib_objs = [*sdlin_objs, *metal_objs]
     libpcsdl = edge(f"{b}/libpcsdl.a", "ar", sdl_lib_objs) if sdl_lib_objs else None
     metal_shader_outs = []
-    if darwin:
+    if apple:
         metal_dir = root / METAL_DIR
         shader_sources = sorted(p.relative_to(root).as_posix() for p in metal_dir.glob("*.metal")) if metal_dir.is_dir() else []
         for rel in shader_sources:
             out_lib = f"{b}/{Path(rel).stem}.metallib"
             metal_shader_outs.append(edge(out_lib, "metallib", rel,
                                           implicit=[METAL_SHADER_SCRIPT] if (root / METAL_SHADER_SCRIPT).is_file() else []))
-    arena_obj = edge(f"{b}/arena_macho.o", "asm", ARENA_MACHO) if darwin else None
+    arena_obj = edge(f"{b}/arena_macho.o", "asm", ARENA_MACHO) if apple else None
     chd_check_objs = objects(["tools/pc/chd_check.c"], lambda rel: rt_flags)
     edge(f"{b}/pc_chdcheck", "linkplain", chd_check_objs, implicit=[libpcrt, *([arena_obj] if arena_obj else [])],
          variables={"objs": " ".join(chd_check_objs), "libs": libpcrt})
@@ -1418,7 +1485,7 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
     else:
         syms_implicit = [elf, "tools/pc/gen_syms.py", "tools/ovl_symbols.py", LINK_ALIASES, *ovl_elfs]
         syms_vars = {"ovl_elfs": " ".join(f"--overlay-elf {e}" for e in ovl_elfs)}
-    if darwin:
+    if apple:
         syms_s = edge(f"{b}/syms.s", "gensyms", game_objs + rt_objs, implicit=[*syms_implicit, ARENA_MACHO],
                       variables=syms_vars)
         syms = edge(f"{b}/syms.o", "asm", syms_s, implicit=["tools/pc/gen_syms.py"])
@@ -1428,8 +1495,8 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
     if emit_phony:
         n.build("libs", "phony", [libgame, libpcrt, syms, *([arena_obj] if arena_obj else [])])
     # syms.o on Darwin is both the symbol provider and the arena provider; other programs link arena_macho.o.
-    link_syms_arena = [syms] if darwin else [syms, ARENA_LD]
-    arena_dep = [arena_obj] if darwin else [ARENA_LD]
+    link_syms_arena = [syms] if apple else [syms, ARENA_LD]
+    arena_dep = [arena_obj] if apple else [ARENA_LD]
     link_syms_var = {"syms": syms}
     # the closure: three generated files, the stubs and the table compiled into libpcstubs.a (a sibling call keeps the stub out of the
     # abort's backtrace; -fno-builtin: a stub may carry a library function's name)
@@ -1502,9 +1569,11 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
     if cardtest:
         progs.append(edge(f"{b}/{CARDTEST_NAME}", "linkrt", crt_objs, implicit=[libpcrt, *arena_dep],
                           variables={"objs": " ".join(crt_objs), "libs": libpcrt}))
-    if with_launcher:
+    libimgui = None
+    notice = None
+    if with_launcher or ios_imgui:
         imgui = "tools/imgui"
-        if darwin:
+        if apple:
             cpp_flags = ["-std=c++17", "-O2", "-g", "-fdata-sections", "-ffunction-sections", *arch_flags,
                          f"-I{sdl_install}/include", f"-I{imgui}", f"-I{imgui}/backends"]
         else:
@@ -1522,48 +1591,53 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
 
         imgui_objects = [launcher_object(rel, rel, []) for rel in upstream]
         libimgui = edge(f"{b}/libimgui.a", "ar", imgui_objects)
-        launcher_object_file = launcher_object(f"{launcher}/launcher", f"{launcher}/launcher", OWN_WARN)
-        # Linux-only XDG desktop entry/install (issue #9): omitted on Darwin, where tools/pc/macos_app.py builds the .app bundle (issue #14)
-        desktop_objects = [] if darwin else [launcher_object(f"{launcher}/desktop_install", f"{launcher}/desktop_install", OWN_WARN)]
-        # the banner drawn above the launcher pages: the committed README art, embedded at build time (no copy in src/)
-        banner_c = edge(f"{b}/gen/launcher_banner.c", "embed", "docs/images/banner.jpg",
-                        implicit=["tools/pc/embed_file.py"], variables={"symbol": "pc_launcher_banner_jpg"})
-        banner_flags = ["-std=gnu17", "-O2", "-fdata-sections", *arch_flags, *OWN_WARN] if darwin else [
-            "-m64", "-std=gnu17", "-O2", "-fno-pie", "-fdata-sections", *OWN_WARN]
-        banner_object = edge(f"{b}/obj/gen/launcher_banner.o", "cc", banner_c,
-                             variables={"cflags": " ".join(banner_flags)})
-        launcher_test = launcher_object(f"{launcher}/launcher", f"{launcher}/launcher_test",
-                                        [*OWN_WARN, "-DPC_LAUNCHER_TEST"])
-        demo = launcher_object(f"{launcher}/demo", f"{launcher}/demo", OWN_WARN)
-        demo_libs = [libimgui, libpcsdl, libpcrt]
-        notice = edge(f"{b}/LICENSE.imgui.txt", "copy_notice", f"{imgui}/LICENSE.txt")
-        config_objects = [f"{b}/obj/src/pc/game/{name}.o" for name in ("user_config", "user_paths")]
-        progs.append(edge(f"{b}/pc_launcher_demo", "launcher_link", [demo, launcher_test, *desktop_objects, banner_object, *config_objects],
-                          implicit=[*demo_libs, *([arena_obj] if arena_obj else []), *sdl_stamp], order_only=notice,
-                          variables={"libs": " ".join(demo_libs)}))
-        if pcgame and not sanitize and not darwin:
-            # the desktop entry and icons for `make install-desktop` (tools/pc/install_desktop.py), named after PC_APP_ID
-            # (src/pc/sdl/app_identity.h): written under build/ only, never installed by the build
-            entry_tool = edge(f"{b}/pc_desktop_entry", "launcher_link",
-                              [launcher_object(f"{launcher}/desktop_entry", f"{launcher}/desktop_entry", OWN_WARN), *desktop_objects],
-                              implicit=[libpcsdl, *sdl_stamp], variables={"libs": libpcsdl})
-            desktop_id = re.search(r'#define PC_APP_ID "([^"]+)"', (Path(root) / "src/pc/sdl/app_identity.h").read_text()).group(1)
-            desktop_outs = [f"{b}/desktop/applications/{desktop_id}.desktop",
-                            *(f"{b}/desktop/icons/hicolor/{px}x{px}/apps/{desktop_id}.png" for px in (48, 128, 256))]
-            n.build(desktop_outs, "desktop_entry", entry_tool,
-                    variables={"dir": f"{b}/desktop", "exec": shlex.quote(str((Path(repo_root or root) / b / PCGAME_NAME).resolve()))})
-            outputs.extend(desktop_outs)
-            progs.extend(desktop_outs)   # so the default `make pc` builds them and `make install-desktop` works on a clean build
+        if with_launcher:
+            launcher_object_file = launcher_object(f"{launcher}/launcher", f"{launcher}/launcher", OWN_WARN)
+            # Linux-only XDG desktop entry/install (issue #9): omitted on Darwin, where tools/pc/macos_app.py builds the .app bundle (issue #14)
+            desktop_objects = [] if apple else [launcher_object(f"{launcher}/desktop_install", f"{launcher}/desktop_install", OWN_WARN)]
+            # the banner drawn above the launcher pages: the committed README art, embedded at build time (no copy in src/)
+            banner_c = edge(f"{b}/gen/launcher_banner.c", "embed", "docs/images/banner.jpg",
+                            implicit=["tools/pc/embed_file.py"], variables={"symbol": "pc_launcher_banner_jpg"})
+            banner_flags = ["-std=gnu17", "-O2", "-fdata-sections", *arch_flags, *OWN_WARN] if apple else [
+                "-m64", "-std=gnu17", "-O2", "-fno-pie", "-fdata-sections", *OWN_WARN]
+            banner_object = edge(f"{b}/obj/gen/launcher_banner.o", "cc", banner_c,
+                                 variables={"cflags": " ".join(banner_flags)})
+            launcher_test = launcher_object(f"{launcher}/launcher", f"{launcher}/launcher_test",
+                                            [*OWN_WARN, "-DPC_LAUNCHER_TEST"])
+            demo = launcher_object(f"{launcher}/demo", f"{launcher}/demo", OWN_WARN)
+            demo_libs = [libimgui, libpcsdl, libpcrt]
+            notice = edge(f"{b}/LICENSE.imgui.txt", "copy_notice", f"{imgui}/LICENSE.txt")
+            config_objects = [f"{b}/obj/src/pc/game/{name}.o" for name in ("user_config", "user_paths")]
+            progs.append(edge(f"{b}/pc_launcher_demo", "launcher_link", [demo, launcher_test, *desktop_objects, banner_object, *config_objects],
+                              implicit=[*demo_libs, *([arena_obj] if arena_obj else []), *sdl_stamp], order_only=notice,
+                              variables={"libs": " ".join(demo_libs)}))
+            if pcgame and not sanitize and not apple:
+                # the desktop entry and icons for `make install-desktop` (tools/pc/install_desktop.py), named after PC_APP_ID
+                # (src/pc/sdl/app_identity.h): written under build/ only, never installed by the build
+                entry_tool = edge(f"{b}/pc_desktop_entry", "launcher_link",
+                                  [launcher_object(f"{launcher}/desktop_entry", f"{launcher}/desktop_entry", OWN_WARN), *desktop_objects],
+                                  implicit=[libpcsdl, *sdl_stamp], variables={"libs": libpcsdl})
+                desktop_id = re.search(r'#define PC_APP_ID "([^"]+)"', (Path(root) / "src/pc/sdl/app_identity.h").read_text()).group(1)
+                desktop_outs = [f"{b}/desktop/applications/{desktop_id}.desktop",
+                                *(f"{b}/desktop/icons/hicolor/{px}x{px}/apps/{desktop_id}.png" for px in (48, 128, 256))]
+                n.build(desktop_outs, "desktop_entry", entry_tool,
+                        variables={"dir": f"{b}/desktop", "exec": shlex.quote(str((Path(repo_root or root) / b / PCGAME_NAME).resolve()))})
+                outputs.extend(desktop_outs)
+                progs.extend(desktop_outs)   # so the default `make pc` builds them and `make install-desktop` works on a clean build
     if pcgame:
         game_libs = [*([libpcsdl] if libpcsdl else []), libpcrt, libgame, *([libpcovl] if libpcovl else []), libpcstubs]
         driver = cc
         if with_launcher:
             pcg_objs.extend([launcher_object_file, *desktop_objects, banner_object])
             game_libs.append(libimgui)
-            driver = cxx if darwin else "g++ -static-libstdc++ -static-libgcc"
+            driver = cxx if apple else "g++ -static-libstdc++ -static-libgcc"
+        elif apple:
+            driver = cxx
+        if ios_imgui and libimgui is not None:
+            progs.append(libimgui)     # build Dear ImGui for iOS even though the desktop launcher is not linked in the app
         progs.append(edge(f"{b}/{PCGAME_NAME}", "linkpcgame", pcg_objs,
                           implicit=[*game_libs, *link_syms_arena, *sdl_stamp, *metal_shader_outs],
-                          order_only=[notice] if with_launcher else [],
+                          order_only=[notice] if (with_launcher and notice) else [],
                           variables={"objs": " ".join(pcg_objs), "libs": " ".join(game_libs), **link_syms_var,
                                      "driver": driver}))
         if release_objs:
@@ -1573,7 +1647,7 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
                               order_only=[notice] if with_launcher else [],
                               variables={"objs": " ".join(rel_objs), "libs": " ".join(game_libs), **link_syms_var,
                                          "driver": driver}))
-    if functest and not darwin:
+    if functest and not apple:
         state = f"{b}/functest-build-state"
         n.build(f"{b}/force-build-state", "phony")
         edge(state, "buildstate", f"{b}/force-build-state", implicit=["tools/pc/build_rev.py"])
@@ -1685,22 +1759,29 @@ def main(argv=None):
     ap.add_argument("--repo-root", default=None, help="the absolute root baked into PC_REPO_ROOT (default this tree): for a "
                     "build made elsewhere (tools/pc/pc_farm_build.py) whose programs run in that root")
     ap.add_argument("--platform", default=None,
-                    help="host platform: linux or darwin (default: this host, darwin on macOS, else linux)")
+                    help="target platform: linux, darwin or ios (default: this host, darwin on macOS, else linux)")
     ap.add_argument("--arch", default=None, choices=("arm64", "x86_64", "universal"),
                     help="macOS architecture: arm64 (default on Apple silicon), x86_64 or universal "
-                         "(arm64 + x86_64; default build/pc-x86_64 or build/pc-universal)")
+                         "(arm64 + x86_64; default build/pc-x86_64 or build/pc-universal); iOS is arm64 only")
+    ap.add_argument("--ios-sdk", choices=IOS_SDKS, default=None,
+                    help="iOS SDK with --platform ios (default iphonesimulator; iphoneos for the device slice)")
     args = ap.parse_args(argv)
     try:
         platform = normalize_platform(args.platform)
+        if args.ios_sdk is not None and platform != "ios":
+            raise SetupError("--ios-sdk needs --platform ios")
         normalize_arch(platform, args.arch)
     except SetupError as e:
         print(f"configure_pc: error: {e}", file=sys.stderr)
         return 2
+    effective_ios_sdk = (args.ios_sdk or "iphonesimulator") if platform == "ios" else None
     if args.build_dir is None:
         if args.sanitize:
             args.build_dir = SAN_BUILD_DIR
         elif args.callmap:
             args.build_dir = CALLMAP_BUILD_DIR
+        elif platform == "ios":
+            args.build_dir = IOS_BUILD_DIRS[effective_ios_sdk]
         elif platform == "darwin" and args.arch == "universal":
             args.build_dir = MAC_UNIVERSAL_BUILD_DIR
         elif platform == "darwin" and args.arch == "x86_64":
@@ -1732,7 +1813,7 @@ def main(argv=None):
         text = io.StringIO()
         generate(ROOT, args.build_dir, flags_of, elf, text, sanitize=args.sanitize,
                  repo_root=args.repo_root, callmap=args.callmap, platform=platform, metadata=args.metadata,
-                 arch=args.arch)
+                 arch=args.arch, ios_sdk=effective_ios_sdk)
     except (SetupError, pc_check.SetupError) as e:
         print(f"configure_pc: error: {e}", file=sys.stderr)
         return 2

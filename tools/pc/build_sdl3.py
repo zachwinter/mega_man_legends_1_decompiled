@@ -29,6 +29,11 @@ without the Linux-only desktop requirements: libdecor/Wayland/libusb HIDAPI chec
 `CMAKE_IGNORE_PREFIX_PATH` is not passed. `SDL_FRAMEWORK=OFF` keeps the install layout (`lib/libSDL3.a`, `include/SDL3`,
 `lib/pkgconfig/sdl3.pc`).
 
+For iOS (`--ios-sdk iphonesimulator|iphoneos`, issue #25) the same static source builds against the iPhoneOS or
+iPhoneSimulator SDK with CMake's `iOS` platform (`CMAKE_SYSTEM_NAME=iOS`, arm64, minimum iOS 16.0): UIKit video, CoreAudio,
+Metal and the Metal renderer, no desktop Cocoa/OpenGL/X11 backends. The install layout is the same and the generated
+`sdl3.pc` carries the iOS system frameworks.
+
 `MML_SDL3_HEADLESS=1` in the environment: a headless SDL3 (`SDL_UNIX_CONSOLE_BUILD=ON`, no X11/Wayland video drivers),
 for a system without their development packages; only tools/pc/pc_farm_build.py's farm job sets it.
 
@@ -72,6 +77,20 @@ DARWIN_OPTIONS = {
 # macOS deployment target (the app/bundle minimum) and the architectures a single SDL3 build may target
 DARWIN_DEPLOYMENT_TARGET = "11.0"
 DARWIN_ARCHS = ("arm64", "x86_64", "universal")
+# iOS (issue #25): arm64 only, minimum iOS 16.0, built against the iPhoneOS or iPhoneSimulator SDK
+IOS_DEPLOYMENT_TARGET = "16.0"
+IOS_SDKS = ("iphonesimulator", "iphoneos")
+IOS_ARCHS = ("arm64",)
+# iOS system backends (UIKit video, CoreAudio, Metal renderer); desktop Cocoa/OpenGL and Linux backends stay out
+IOS_OPTIONS = {
+    "CMAKE_C_COMPILER": "clang",
+    "SDL_FRAMEWORK": "OFF",
+    "SDL_VIDEO": "ON",
+    "SDL_AUDIO": "ON",
+    "SDL_METAL": "ON",
+    "SDL_RENDER_METAL": "ON",
+    "SDL_HIDAPI_LIBUSB": "OFF",
+}
 # macOS desktop backends: Cocoa video, CoreAudio (SDL_AUDIO), Metal and OpenGL
 DARWIN_DESKTOP_OPTIONS = {
     "SDL_VIDEO": "ON",
@@ -109,7 +128,8 @@ def host_platform():
     return "darwin" if sys.platform == "darwin" else "linux"
 
 
-def configure_command(src, build, install, headless=False, platform=None, arch=None, deployment_target=None):
+def configure_command(src, build, install, headless=False, platform=None, arch=None, deployment_target=None,
+                      ios_sdk=None):
     """The cmake command that configures `src` into `build` (an install prefix of `install`).
 
     `--fresh` (CMake 3.24+) drops the old CMakeCache.txt, so every rebuild re-detects the backends on the system as it
@@ -122,8 +142,23 @@ def configure_command(src, build, install, headless=False, platform=None, arch=N
     platform = platform or host_platform()
     if platform == "darwin" and arch is not None and arch not in DARWIN_ARCHS:
         raise ValueError(f"unsupported macOS architecture {arch!r} (expected arm64, x86_64 or universal)")
+    if platform == "ios":
+        if ios_sdk not in IOS_SDKS:
+            raise ValueError(f"unsupported iOS SDK {ios_sdk!r} (expected iphonesimulator or iphoneos)")
+        if arch is None:
+            arch = "arm64"
+        if arch not in IOS_ARCHS:
+            raise ValueError(f"unsupported iOS architecture {arch!r} (expected arm64)")
     opts = dict(CMAKE_OPTIONS, CMAKE_INSTALL_PREFIX=str(install))
-    if platform == "darwin":
+    if platform == "ios":
+        for key in DARWIN_DROP_OPTIONS:
+            opts.pop(key, None)
+        opts.update(IOS_OPTIONS)
+        opts["CMAKE_SYSTEM_NAME"] = "iOS"
+        opts["CMAKE_OSX_SYSROOT"] = ios_sdk
+        opts["CMAKE_OSX_ARCHITECTURES"] = arch
+        opts["CMAKE_OSX_DEPLOYMENT_TARGET"] = deployment_target or IOS_DEPLOYMENT_TARGET
+    elif platform == "darwin":
         for key in DARWIN_DROP_OPTIONS:
             opts.pop(key, None)
         opts.update(DARWIN_OPTIONS)
@@ -182,8 +217,11 @@ def main(argv=None):
     ap.add_argument("--build", default="build/pc/sdl3", help="the build directory (default build/pc/sdl3)")
     ap.add_argument("--arch", choices=DARWIN_ARCHS, default=None,
                     help="macOS only: target architecture(s) for CMAKE_OSX_ARCHITECTURES (default: CMake host)")
-    ap.add_argument("--deployment-target", default=DARWIN_DEPLOYMENT_TARGET,
-                    help=f"macOS only: CMAKE_OSX_DEPLOYMENT_TARGET (default {DARWIN_DEPLOYMENT_TARGET})")
+    ap.add_argument("--deployment-target", default=None,
+                    help=f"Darwin/iOS only: CMAKE_OSX_DEPLOYMENT_TARGET (default {DARWIN_DEPLOYMENT_TARGET} macOS, "
+                         f"{IOS_DEPLOYMENT_TARGET} iOS)")
+    ap.add_argument("--ios-sdk", choices=IOS_SDKS, default=None,
+                    help="build SDL3 for iOS with this SDK (iphonesimulator or iphoneos; arm64, default minimum iOS 16.0)")
     ap.add_argument("-j", "--jobs", type=int, default=MAX_JOBS, help=f"parallel jobs (default and maximum {MAX_JOBS})")
     args = ap.parse_args(argv)
     src, build = (ROOT / args.src), (ROOT / args.build)
@@ -198,11 +236,16 @@ def main(argv=None):
     build.mkdir(parents=True, exist_ok=True)
     log = build / "configure.log"
     headless = os.environ.get(HEADLESS_ENV) == "1"
-    platform = host_platform()
+    platform = "ios" if args.ios_sdk else host_platform()
+    if platform == "ios" and args.arch is not None and args.arch not in IOS_ARCHS:
+        print(f"build_sdl3: unsupported iOS architecture {args.arch!r} (expected arm64)", file=sys.stderr)
+        return 2
+    deployment = args.deployment_target or (IOS_DEPLOYMENT_TARGET if platform == "ios" else DARWIN_DEPLOYMENT_TARGET)
     with open(log, "w") as f:
         rc = run(configure_command(src, build, install, headless=headless, platform=platform,
-                                   arch=args.arch if platform == "darwin" else None,
-                                   deployment_target=args.deployment_target if platform == "darwin" else None), f)
+                                   arch=args.arch if platform in ("darwin", "ios") else None,
+                                   deployment_target=deployment if platform in ("darwin", "ios") else None,
+                                   ios_sdk=args.ios_sdk), f)
     if rc != 0:
         print(log.read_text(), file=sys.stderr)
         print(f"build_sdl3: cmake configure failed (exit {rc}), log {log}", file=sys.stderr)
@@ -210,8 +253,8 @@ def main(argv=None):
     for line in log.read_text().splitlines():
         if any(h in line for h in BACKEND_HINTS):
             print(line)
-    # libdecor/Wayland and libusb HIDAPI are Linux desktop requirements; macOS uses Cocoa/CoreAudio/Metal/OpenGL
-    if platform != "darwin":
+    # libdecor/Wayland and libusb HIDAPI are Linux desktop requirements; macOS/iOS use Apple frameworks
+    if platform not in ("darwin", "ios"):
         missing = [] if headless else check_libdecor(log.read_text())
         if missing:
             print(f"build_sdl3: SDL3's configure summary does not show {', '.join(missing)} enabled (log {log}): the window "

@@ -155,7 +155,7 @@ void pc_metal_fx_caps_policy(const PcGpuDeviceInfo *dev, const PcMetalFxProbe *p
         return;
     }
     if (probe == NULL || !probe->os_supports) {
-        snprintf(out->reason, sizeof(out->reason), "MetalFX needs macOS 13 or later");
+        snprintf(out->reason, sizeof(out->reason), "MetalFX needs macOS 13 / iOS 16 or later");
         return;
     }
     if (dev->vendor == PC_GPU_VENDOR_INTEL) {

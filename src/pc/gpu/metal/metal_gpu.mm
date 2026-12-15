@@ -1,5 +1,6 @@
 /* Objective-C++ Metal R1 GPU renderer (metal_gpu.h). */
 #import <Foundation/Foundation.h>
+#import <TargetConditionals.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
@@ -1565,7 +1566,13 @@ static int create_vram_textures(PcMetalGpu *g) {
                                                                height:gpu_front_scale_h(g->scale)
                                                             mipmapped:NO];
         td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+#if TARGET_OS_IPHONE
+        /* iOS devices (and the simulator) reject MTLStorageModeShared for depth textures: the tile-based GPU
+         * requires private storage. The depth readback path below blits to a shared buffer instead. */
+        td.storageMode = MTLStorageModePrivate;
+#else
         td.storageMode = MTLStorageModeShared;
+#endif
         g->depth_tex = [g->device newTextureWithDescriptor:td];
         if (g->color_tex == nil || g->raw_tex == nil || g->depth_tex == nil) {
             if (g->color_tex != nil) { [g->color_tex release]; g->color_tex = nil; }
@@ -2137,10 +2144,43 @@ int pc_metal_gpu_capture_depth(PcMetalGpu *g, float *out, size_t out_count, char
         }
         [barrier commit];
         [barrier waitUntilCompleted];
-        [g->depth_tex getBytes:out
-                   bytesPerRow:(NSUInteger)w * sizeof(float)
-                    fromRegion:MTLRegionMake2D(0, 0, w, h)
-                   mipmapLevel:0];
+        if (g->depth_tex.storageMode == MTLStorageModeShared) {
+            [g->depth_tex getBytes:out
+                       bytesPerRow:(NSUInteger)w * sizeof(float)
+                        fromRegion:MTLRegionMake2D(0, 0, w, h)
+                       mipmapLevel:0];
+        } else {
+            NSUInteger row = (NSUInteger)w * sizeof(float);
+            NSUInteger stride = (row + 255u) & ~(NSUInteger)255u;
+            id<MTLBuffer> staging = [g->device newBufferWithLength:stride * (NSUInteger)h
+                                                          options:MTLResourceStorageModeShared];
+            id<MTLCommandBuffer> copy_cmd;
+            id<MTLBlitCommandEncoder> blit;
+            NSUInteger y;
+
+            if (staging == nil) {
+                set_err(err, err_size, "cannot create the Metal depth readback buffer");
+                return -1;
+            }
+            copy_cmd = [g->queue commandBuffer];
+            blit = [copy_cmd blitCommandEncoder];
+            [blit copyFromTexture:g->depth_tex
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(w, h, 1)
+                         toBuffer:staging
+                destinationOffset:0
+           destinationBytesPerRow:stride
+         destinationBytesPerImage:stride * (NSUInteger)h];
+            [blit endEncoding];
+            [copy_cmd commit];
+            [copy_cmd waitUntilCompleted];
+            for (y = 0; y < h; y++) {
+                memcpy((u8 *)out + y * row, (const u8 *)staging.contents + y * stride, row);
+            }
+            [staging release];
+        }
     }
     return 0;
 }
