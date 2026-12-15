@@ -43,6 +43,17 @@ int pc_ios_audio_session_set_active(int active);
 int pc_ios_audio_session_reconfigure(void);
 const char *pc_ios_audio_session_category(void);
 
+/* iOS first-run / disc image import (issue #27). Called from pc_main before the game's argument synthesis:
+ * runs MML_IOS_IMPORT_SOURCE when set; skips onboarding for an explicit MML_IOS_DISC/MML_IOS_CUE, headless smoke,
+ * an explicit --cue/--chd in MML_IOS_ARGS, or a config.ini disc that still validates; otherwise presents the UIKit
+ * onboarding screen with the Files document picker until a valid image is imported. Returns 0 when a valid disc is
+ * configured (or an explicit override is active), -1 when the import/onboarding failed. */
+int pc_ios_first_run(const char *config_path, const char *documents);
+
+/* Installs the in-game three-finger long-press "Disc Image" menu for replacing the imported image; the frontend
+ * calls it once the SDL window exists (non-headless runs). */
+void pc_ios_install_replace_gesture(void);
+
 #ifdef __cplusplus
 }
 #endif

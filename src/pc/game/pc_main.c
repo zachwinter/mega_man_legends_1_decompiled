@@ -758,11 +758,15 @@ static int desktop_command(int install) {
 
 
 #ifdef PC_IOS
-/* iOS has no command line: synthesize the player arguments instead of desktop CLI args (issue #25). The bundle's
- * Documents folder is the app sandbox's user-visible folder; a developer copies the local disc image there as
- * MML.cue (+ MML.bin) or MML.chd, or sets MML_IOS_DISC/MML_IOS_CUE. MML_IOS_HEADLESS=1 runs the headless smoke path,
- * MML_IOS_FRAMES=N bounds it, MML_IOS_ARGS adds extra arguments (space separated). MML_IOS_PRESENTER /
- * MML_IOS_GPU_RENDERER default to metal so the spike exercises the Metal presenter and R1 renderer. */
+/* iOS has no command line: synthesize the player arguments instead of desktop CLI args (issues #25, #27). Before
+ * this, pc_ios_first_run() handles the UIKit onboarding/import screen and saves the imported disc path in
+ * config.ini when no explicit override is present (MML_IOS_DISC/MML_IOS_CUE, headless, or --cue/--chd in
+ * MML_IOS_ARGS all bypass it). Without an override the player's config.ini disc now applies unchanged (relative
+ * disc=import/current/... paths resolve beside config.ini); the old Documents/MML.cue fallback scan remains only for
+ * the headless smoke and tests. MML_IOS_HEADLESS=1 runs the headless smoke path, MML_IOS_FRAMES=N bounds it,
+ * MML_IOS_ARGS adds extra arguments (space separated), MML_IOS_IMPORT_SOURCE is the test hook that runs the import
+ * backend on a colon-separated .chd/.bin or .cue:.bin path list (inside the app container). MML_IOS_PRESENTER /
+ * MML_IOS_GPU_RENDERER default to metal so the product exercises the Metal presenter and R1 renderer. */
 static char *ios_arg_copy(const char *s) {
     size_t n = strlen(s) + 1;
     char *p = (char *)malloc(n);
@@ -838,25 +842,29 @@ static char **ios_build_argv(int *argc_out) {
         if (disc != NULL && disc[0] != 0) {
             /* explicit path */
         } else if ((disc = getenv("MML_IOS_CUE")) == NULL || disc[0] == 0) {
-            PcUserPaths paths;
-            char perr[256];
             disc = NULL;
-            /* The app container's Documents (legacy spike location first, then the app's Documents folder) and its
-             * Application Support cache/metadata folder; XDG and host paths are never consulted on iOS. */
-            if (pc_user_paths_for(PC_USER_PLATFORM_IOS, &paths, perr, sizeof(perr)) == 0) {
-                const char *dirs[3];
-                int d;
+            /* Normal launches use the imported disc in config.ini (pc_ios_first_run validated/imported it); the old
+             * Documents/MML.cue spike locations stay as a headless-smoke fallback only. XDG and host paths are never
+             * consulted on iOS. */
+            if (headless_on) {
+                PcUserPaths paths;
+                char perr[256];
 
-                dirs[0] = paths.documents;
-                dirs[1] = paths.data;
-                dirs[2] = paths.app_support;
-                for (d = 0; d < 3 && disc == NULL; d++) {
-                    snprintf(doc_cue, sizeof(doc_cue), "%s/MML.cue", dirs[d]);
-                    snprintf(doc_chd, sizeof(doc_chd), "%s/MML.chd", dirs[d]);
-                    if (access(doc_cue, R_OK) == 0) {
-                        disc = doc_cue;
-                    } else if (access(doc_chd, R_OK) == 0) {
-                        disc = doc_chd;
+                if (pc_user_paths_for(PC_USER_PLATFORM_IOS, &paths, perr, sizeof(perr)) == 0) {
+                    const char *dirs[3];
+                    int d;
+
+                    dirs[0] = paths.documents;
+                    dirs[1] = paths.data;
+                    dirs[2] = paths.app_support;
+                    for (d = 0; d < 3 && disc == NULL; d++) {
+                        snprintf(doc_cue, sizeof(doc_cue), "%s/MML.cue", dirs[d]);
+                        snprintf(doc_chd, sizeof(doc_chd), "%s/MML.chd", dirs[d]);
+                        if (access(doc_cue, R_OK) == 0) {
+                            disc = doc_cue;
+                        } else if (access(doc_chd, R_OK) == 0) {
+                            disc = doc_chd;
+                        }
                     }
                 }
             }
@@ -903,8 +911,18 @@ int main(int argc, char **argv) {
     {
         int ios_argc = 0;
         char **ios_argv;
+        PcUserPaths ios_paths;
+        char ios_err[256];
 
         (void)pc_ios_runtime_init();
+        if (pc_user_paths_for(PC_USER_PLATFORM_IOS, &ios_paths, ios_err, sizeof(ios_err)) != 0) {
+            fprintf(stderr, "pc_game: ios paths: %s\n", ios_err);
+            return 1;
+        }
+        if (pc_ios_first_run(ios_paths.config, ios_paths.documents) != 0) {
+            fprintf(stderr, "pc_game: ios disc import: cannot start without a valid disc image\n");
+            return 2;
+        }
         ios_argv = ios_build_argv(&ios_argc);
         if (ios_argc > 0) {
             argc = ios_argc;

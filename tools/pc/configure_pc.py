@@ -693,7 +693,7 @@ IOS_BUILD_DIRS = {"iphonesimulator": "build/ios-sim", "iphoneos": "build/ios-dev
 IOS_PC_FLAGS = DARWIN_PC_FLAGS + ["-DPC_IOS=1"]
 # The iPhoneSimulator SDK has no MetalFX.framework, so only the device slice links it (weakly).
 IOS_METAL_LINK_FLAGS = ["-framework", "Metal", "-framework", "Foundation", "-framework", "QuartzCore",
-                        "-framework", "UIKit", "-framework", "AVFoundation"]
+                        "-framework", "UIKit", "-framework", "AVFoundation", "-framework", "UniformTypeIdentifiers"]
 IOS_DEVICE_METAL_LINK_FLAGS = IOS_METAL_LINK_FLAGS + ["-Wl,-weak_framework,MetalFX"]
 # macOS architecture selection (issue #24): a single slice (arm64 by default in the Makefile), or a universal arm64+x86_64
 # build made from two clean per-architecture slice trees (build/pc-universal/{arm64,x86_64}) and lipo'd at the top level.

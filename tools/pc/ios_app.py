@@ -8,9 +8,11 @@
 
 The bundle has the flat iOS layout: `<out>/Mega Man Legends.app/pc_game` (a copy of the built iOS program),
 `Info.plist` (bundle id/name from src/pc/sdl/app_identity.h, minimum iOS 16.0, arm64, iPhone/iPad family, landscape
-orientations, hidden status bar, an empty UILaunchScreen so the app runs at native resolution, and the
-UIApplicationSceneManifest that routes SDL3's UIKit scene delegate), `PkgInfo`, and the precompiled Metal shader
-libraries (`presenter.metallib`, `upscaler.metallib`, `gpu.metallib`) when the build made them. No game data is copied.
+orientations, hidden status bar, an empty UILaunchScreen so the app runs at native resolution, the
+UIApplicationSceneManifest that routes SDL3's UIKit scene delegate, and the UIFileSharingEnabled /
+LSSupportsOpeningDocumentsInPlace keys that expose the app's Documents folder for disc-image import), `PkgInfo`, and
+the precompiled Metal shader libraries (`presenter.metallib`, `upscaler.metallib`, `gpu.metallib`) when the build
+made them. No game data is copied; users import their own disc image in the app (issue #27).
 
 Without --program the tool takes `<build-dir>/pc_game` from build/ios-sim (simulator) or build/ios-device (device).
 `--platform` selects the SDK metadata in Info.plist (simulator -> iPhoneSimulator / iphonesimulator, device ->
@@ -180,6 +182,9 @@ def verify_bundle(bundle):
         raise BuildError(f"{plist_path}: UILaunchScreen must be an empty dictionary")
     if "UIApplicationSceneManifest" not in info:
         raise BuildError(f"{plist_path}: UIApplicationSceneManifest missing (SDL3 scene delegate)")
+    if info.get("UIFileSharingEnabled") is not True or info.get("LSSupportsOpeningDocumentsInPlace") is not True:
+        raise BuildError(f"{plist_path}: UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace must both be true "
+                         f"(Files/Finder disc-image import)")
     if shutil.which("plutil"):
         r = subprocess.run(["plutil", "-lint", str(plist_path)], capture_output=True, text=True)
         if r.returncode != 0:

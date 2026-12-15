@@ -131,7 +131,7 @@ fallback. On macOS, both default to `~/Library/Application Support/Mega Man Lege
 `XDG_CONFIG_HOME` or `XDG_DATA_HOME` overrides that root on macOS too. On iOS the container's
 `Documents/Mega Man Legends PC/` holds `config.ini` and the cards (File Sharing/open-in-place,
 visible in Files; `XDG_*` is ignored), with `Library/Application Support/Mega Man Legends PC/` for
-app-support cache/metadata; see [Building and running on iOS](building-ios.md).
+app-support cache/metadata; see [Building and running on iOS](building-ios.md) and [Playing on iPhone and iPad](playing-iphone.md).
 Config directories are created when you first save from the launcher or start directly; data directories and a blank card are created when the
 persistent card is first opened. Back up the card while the game is closed. Card 2 is absent by default;
 explicit `--card1 PATH` / `--card2 PATH`, scratch and disabled-card options still work (see

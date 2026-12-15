@@ -7,8 +7,11 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include "ios_runtime.h"
+#include "../game/user_import.h"
+#include "../game/user_paths.h"
 
 #include <dispatch/dispatch.h>
 #include <stdio.h>
@@ -270,6 +273,927 @@ const char *pc_ios_audio_session_category(void) {
         snprintf(category, sizeof(category), "%s", text != NULL ? text : "");
     }
     return category;
+}
+
+/* ---- Disc image import and first-run onboarding (issue #27) ---- */
+
+/* Keep the player's config/docs paths for the in-game replace menu (set by pc_ios_first_run). */
+static char ios_config_path[PC_IMPORT_PATH_MAX];
+static char ios_documents_path[PC_IMPORT_PATH_MAX];
+static int ios_onboarding_done;
+static int ios_onboarding_result;
+
+static UIWindow *pc_key_window(void) {
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        UIWindowScene *window_scene = (UIWindowScene *)scene;
+        for (UIWindow *window in window_scene.windows) {
+            if (window.isKeyWindow) {
+                return window;
+            }
+        }
+    }
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        UIWindowScene *window_scene = (UIWindowScene *)scene;
+        for (UIWindow *window in window_scene.windows) {
+            if (!window.hidden) {
+                return window;
+            }
+        }
+    }
+    return nil;
+}
+
+static UIWindowScene *pc_window_scene(void) {
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]] && scene.activationState != UISceneActivationStateUnattached) {
+            return (UIWindowScene *)scene;
+        }
+    }
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]]) {
+            return (UIWindowScene *)scene;
+        }
+    }
+    return nil;
+}
+
+static UIViewController *pc_top_view_controller(UIViewController *base) {
+    UIViewController *vc = base;
+    while (vc.presentedViewController != nil) {
+        vc = vc.presentedViewController;
+    }
+    return vc;
+}
+
+static UIViewController *pc_current_top_view_controller(void) {
+    UIWindow *window = pc_key_window();
+    if (window == nil || window.rootViewController == nil) {
+        return nil;
+    }
+    return pc_top_view_controller(window.rootViewController);
+}
+
+static UILabel *pc_label(NSString *text, UIFont *font, UIColor *color, NSTextAlignment alignment) {
+    UILabel *label = [[UILabel alloc] init];
+    label.text = text;
+    label.font = font;
+    label.textColor = color;
+    label.textAlignment = alignment;
+    label.numberOfLines = 0;
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    return label;
+}
+
+static UIButton *pc_button(NSString *title, BOOL filled) {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration *config = filled ? [UIButtonConfiguration filledButtonConfiguration]
+                                           : [UIButtonConfiguration plainButtonConfiguration];
+    config.title = title;
+    config.cornerStyle = UIButtonConfigurationCornerStyleMedium;
+    button.configuration = config;
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    return button;
+}
+
+static void pc_set_button_title(UIButton *button, NSString *title) {
+    UIButtonConfiguration *config = button.configuration;
+    config.title = title;
+    button.configuration = config;
+}
+
+@class PcIosImportController;
+
+static void pc_ios_replace_closed(PcIosImportController *controller);
+static void pc_ios_show_replace_menu(void);
+
+/* The background import job: the controller is retained by the job and released when its completion runs. */
+typedef struct PcIosImportJob {
+    PcIosImportController *controller;
+    PcImportPlan plan;
+    char config_path[PC_IMPORT_PATH_MAX];
+    char disc[PC_IMPORT_PATH_MAX];
+    char error[PC_IMPORT_ERR_MAX];
+    uint64_t total;
+    int last_percent;
+    int rc;
+} PcIosImportJob;
+
+@interface PcIosImportController : UIViewController <UIDocumentPickerDelegate>
+{
+    BOOL replace_mode;
+    BOOL importing;
+    NSString *config_path;
+    NSString *documents_path;
+    NSString *initial_error;
+    NSString *legacy_cue;
+    NSString *legacy_bin;
+    NSString *legacy_chd;
+    NSArray<NSURL *> *active_urls;
+    UILabel *error_label;
+    UILabel *status_label;
+    UILabel *storage_label;
+    UIProgressView *progress_view;
+    UIButton *import_button;
+    UIButton *legacy_button;
+    UIButton *cancel_button;
+}
+- (instancetype)initWithReplaceMode:(BOOL)replace configPath:(NSString *)configPath documentsPath:(NSString *)documentsPath;
+- (void)setInitialError:(NSString *)message;
+- (void)setLegacyCue:(NSString *)cue bin:(NSString *)bin chd:(NSString *)chd;
+- (void)updateProgressPercent:(int)percent;
+- (void)finishImport:(BOOL)ok disc:(NSString *)disc error:(NSString *)message;
+@end
+
+static NSString *pc_import_incoming_dir(NSString *config_path) {
+    char dir[PC_IMPORT_PATH_MAX];
+
+    if (config_path == nil || pc_import_config_dir(config_path.UTF8String, dir, sizeof(dir)) != 0) {
+        return nil;
+    }
+    return [NSString stringWithFormat:@"%s/import/incoming", dir];
+}
+
+static void pc_remove_incoming(NSString *config_path) {
+    NSString *incoming = pc_import_incoming_dir(config_path);
+
+    if (incoming != nil) {
+        [[NSFileManager defaultManager] removeItemAtPath:incoming error:nil];
+    }
+}
+
+@implementation PcIosImportController
+
+- (instancetype)initWithReplaceMode:(BOOL)replace configPath:(NSString *)configPath documentsPath:(NSString *)documentsPath {
+    self = [super initWithNibName:nil bundle:nil];
+    if (self != nil) {
+        replace_mode = replace;
+        config_path = [configPath copy];
+        documents_path = [documentsPath copy];
+        self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [config_path release];
+    [documents_path release];
+    [initial_error release];
+    [legacy_cue release];
+    [legacy_bin release];
+    [legacy_chd release];
+    [active_urls release];
+    [error_label release];
+    [status_label release];
+    [storage_label release];
+    [progress_view release];
+    [import_button release];
+    [legacy_button release];
+    [cancel_button release];
+    [super dealloc];
+}
+
+- (void)setInitialError:(NSString *)message {
+    if (initial_error != message) {
+        [initial_error release];
+        initial_error = [message copy];
+    }
+    if (self.isViewLoaded && error_label != nil) {
+        [self showError:initial_error];
+    }
+}
+
+- (void)setLegacyCue:(NSString *)cue bin:(NSString *)bin chd:(NSString *)chd {
+    [legacy_cue release];
+    [legacy_bin release];
+    [legacy_chd release];
+    legacy_cue = [cue copy];
+    legacy_bin = [bin copy];
+    legacy_chd = [chd copy];
+    if (self.isViewLoaded && legacy_button != nil) {
+        [self updateLegacyButton];
+    }
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithRed:0.05 green:0.07 blue:0.13 alpha:1.0];
+
+    UIScrollView *scroll = [[UIScrollView alloc] init];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    scroll.alwaysBounceVertical = YES;
+    [self.view addSubview:scroll];
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentFill;
+    stack.spacing = 10;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll addSubview:stack];
+
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:10],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-10],
+        [stack.centerXAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.centerXAnchor],
+        [stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:scroll.frameLayoutGuide.leadingAnchor constant:24],
+        [stack.trailingAnchor constraintLessThanOrEqualToAnchor:scroll.frameLayoutGuide.trailingAnchor constant:-24],
+        [stack.widthAnchor constraintLessThanOrEqualToConstant:560],
+    ]];
+    NSLayoutConstraint *wide = [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-48];
+    wide.priority = UILayoutPriorityDefaultHigh;
+    wide.active = YES;
+
+    UIView *icon_row = [[UIView alloc] init];
+    icon_row.translatesAutoresizingMaskIntoConstraints = NO;
+    UIView *icon_tile = [[UIView alloc] init];
+    icon_tile.translatesAutoresizingMaskIntoConstraints = NO;
+    icon_tile.backgroundColor = [UIColor systemBlueColor];
+    icon_tile.layer.cornerRadius = 14;
+    [icon_row addSubview:icon_tile];
+    UIImage *icon_image = [UIImage systemImageNamed:@"opticaldisc.fill"];
+    if (icon_image != nil) {
+        UIImageView *icon_view = [[UIImageView alloc] initWithImage:icon_image];
+        icon_view.translatesAutoresizingMaskIntoConstraints = NO;
+        icon_view.tintColor = [UIColor whiteColor];
+        icon_view.contentMode = UIViewContentModeScaleAspectFit;
+        [icon_tile addSubview:icon_view];
+        [NSLayoutConstraint activateConstraints:@[
+            [icon_view.centerXAnchor constraintEqualToAnchor:icon_tile.centerXAnchor],
+            [icon_view.centerYAnchor constraintEqualToAnchor:icon_tile.centerYAnchor],
+            [icon_view.widthAnchor constraintEqualToConstant:32],
+            [icon_view.heightAnchor constraintEqualToConstant:32],
+        ]];
+        [icon_view release];
+    } else {
+        UILabel *letters = pc_label(@"MML", [UIFont boldSystemFontOfSize:18], [UIColor whiteColor], NSTextAlignmentCenter);
+        [icon_tile addSubview:letters];
+        [NSLayoutConstraint activateConstraints:@[
+            [letters.centerXAnchor constraintEqualToAnchor:icon_tile.centerXAnchor],
+            [letters.centerYAnchor constraintEqualToAnchor:icon_tile.centerYAnchor],
+        ]];
+        [letters release];
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [icon_row.heightAnchor constraintEqualToConstant:64],
+        [icon_tile.centerXAnchor constraintEqualToAnchor:icon_row.centerXAnchor],
+        [icon_tile.centerYAnchor constraintEqualToAnchor:icon_row.centerYAnchor],
+        [icon_tile.widthAnchor constraintEqualToConstant:64],
+        [icon_tile.heightAnchor constraintEqualToConstant:64],
+    ]];
+    [stack addArrangedSubview:icon_row];
+    [icon_row release];
+    [icon_tile release];
+
+    UILabel *title = pc_label(@"Mega Man Legends", [UIFont boldSystemFontOfSize:28], [UIColor whiteColor], NSTextAlignmentCenter);
+    [stack addArrangedSubview:title];
+    [title release];
+    UILabel *subtitle = pc_label(@"Import your own disc image", [UIFont systemFontOfSize:16 weight:UIFontWeightMedium],
+                                 [UIColor secondaryLabelColor], NSTextAlignmentCenter);
+    [stack addArrangedSubview:subtitle];
+    [subtitle release];
+    UILabel *explanation = pc_label(
+        @"Mega Man Legends does not include the game disc. Import your own legally owned NTSC-U "
+        @"(SLUS-00603) disc image to play.\n\nChoose MML.chd, or select MML.cue together with its MML.bin "
+        @"file (or a single MML.bin). The image is copied into this app's Documents folder and checked before play.",
+        [UIFont systemFontOfSize:14], [UIColor labelColor], NSTextAlignmentCenter);
+    [stack addArrangedSubview:explanation];
+    [explanation release];
+
+    error_label = pc_label(@"", [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold], [UIColor systemRedColor],
+                           NSTextAlignmentCenter);
+    error_label.hidden = YES;
+    error_label.accessibilityIdentifier = @"import-error";
+    [stack addArrangedSubview:error_label];
+
+    status_label = pc_label(@"", [UIFont systemFontOfSize:14], [UIColor secondaryLabelColor], NSTextAlignmentCenter);
+    status_label.hidden = YES;
+    [stack addArrangedSubview:status_label];
+
+    progress_view = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    progress_view.translatesAutoresizingMaskIntoConstraints = NO;
+    progress_view.progress = 0.0f;
+    progress_view.hidden = YES;
+    [stack addArrangedSubview:progress_view];
+
+    import_button = pc_button(@"Import Disc Image…", YES);
+    [import_button addTarget:self action:@selector(importTapped) forControlEvents:UIControlEventTouchUpInside];
+    import_button.accessibilityIdentifier = @"import-button";
+    [stack addArrangedSubview:import_button];
+    [progress_view.widthAnchor constraintEqualToAnchor:import_button.widthAnchor].active = YES;
+
+    legacy_button = pc_button(@"Import disc found in Documents", NO);
+    [legacy_button addTarget:self action:@selector(legacyTapped) forControlEvents:UIControlEventTouchUpInside];
+    [stack addArrangedSubview:legacy_button];
+    [self updateLegacyButton];
+
+    storage_label = pc_label(@"", [UIFont systemFontOfSize:13], [UIColor secondaryLabelColor], NSTextAlignmentCenter);
+    [stack addArrangedSubview:storage_label];
+
+    UILabel *footer = pc_label(@"Your disc image stays on this device. Nothing is uploaded.", [UIFont systemFontOfSize:11],
+                               [UIColor tertiaryLabelColor], NSTextAlignmentCenter);
+    [stack addArrangedSubview:footer];
+    [footer release];
+
+    if (replace_mode) {
+        cancel_button = pc_button(@"Cancel", NO);
+        [cancel_button addTarget:self action:@selector(cancelTapped) forControlEvents:UIControlEventTouchUpInside];
+        [stack addArrangedSubview:cancel_button];
+    }
+
+    [scroll release];
+    [stack release];
+
+    if (initial_error != nil) {
+        [self showError:initial_error];
+    }
+    [self refreshStorage];
+}
+
+- (void)updateLegacyButton {
+    if (legacy_button == nil) {
+        return;
+    }
+    if (legacy_chd != nil) {
+        pc_set_button_title(legacy_button, @"Import MML.chd found in Documents");
+        legacy_button.hidden = NO;
+    } else if (legacy_cue != nil && legacy_bin != nil) {
+        pc_set_button_title(legacy_button, @"Import MML.cue and MML.bin found in Documents");
+        legacy_button.hidden = NO;
+    } else {
+        legacy_button.hidden = YES;
+    }
+}
+
+- (void)refreshStorage {
+    uint64_t free_bytes = 0;
+    char text[48];
+
+    if (storage_label == nil) {
+        return;
+    }
+    if (config_path != nil && pc_import_free_bytes(config_path.UTF8String, &free_bytes) == 0) {
+        pc_import_format_size(free_bytes, text, sizeof(text));
+        storage_label.text = [NSString stringWithFormat:@"Free space: %s. Imported images live in Documents/%@ PC/import/current.",
+                                                        text, @"Mega Man Legends"];
+    } else {
+        storage_label.text = @"Imported images are stored in this app's Documents folder.";
+    }
+}
+
+- (void)showError:(NSString *)message {
+    if (error_label == nil) {
+        return;
+    }
+    error_label.text = message != nil ? message : @"";
+    error_label.hidden = (message == nil || message.length == 0);
+}
+
+- (void)setBusy:(BOOL)busy {
+    importing = busy;
+    import_button.enabled = !busy;
+    legacy_button.enabled = !busy;
+    cancel_button.enabled = !busy;
+    if (busy) {
+        progress_view.progress = 0.0f;
+        progress_view.hidden = NO;
+        status_label.text = @"Copying disc image… 0%";
+        status_label.hidden = NO;
+        [self showError:nil];
+    } else {
+        progress_view.hidden = YES;
+        status_label.hidden = YES;
+    }
+}
+
+- (void)updateProgressPercent:(int)percent {
+    if (!importing) {
+        return;
+    }
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    progress_view.progress = (float)percent / 100.0f;
+    status_label.text = percent >= 100 ? @"Checking disc image…"
+                                       : [NSString stringWithFormat:@"Copying disc image… %d%%", percent];
+}
+
+static void pc_ios_import_progress(uint64_t copied, uint64_t total, void *user);
+
+- (void)beginImportPlan:(const PcImportPlan *)plan {
+    PcIosImportJob *job;
+    dispatch_queue_t queue;
+
+    if (importing) {
+        return;
+    }
+    job = (PcIosImportJob *)calloc(1, sizeof(*job));
+    if (job == NULL) {
+        [self showError:@"Not enough memory to start the import."];
+        return;
+    }
+    job->controller = [self retain];
+    job->plan = *plan;
+    snprintf(job->config_path, sizeof(job->config_path), "%s", config_path.UTF8String);
+    job->last_percent = -1;
+    job->total = plan->total_bytes;
+    importing = YES;
+    import_button.enabled = NO;
+    legacy_button.enabled = NO;
+    cancel_button.enabled = NO;
+    [self showError:nil];
+    progress_view.progress = 0.0f;
+    progress_view.hidden = NO;
+    status_label.text = @"Copying disc image… 0%";
+    status_label.hidden = NO;
+    queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    dispatch_async(queue, ^{
+        char err[PC_IMPORT_ERR_MAX] = "";
+        char disc[PC_IMPORT_PATH_MAX] = "";
+        int rc = pc_import_run(job->config_path, &job->plan, pc_ios_import_progress, job, disc, sizeof(disc), err,
+                               sizeof(err));
+        snprintf(job->disc, sizeof(job->disc), "%s", disc);
+        snprintf(job->error, sizeof(job->error), "%s", err);
+        job->rc = rc;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSString *disc_text = job->disc[0] != 0 ? [NSString stringWithUTF8String:job->disc] : nil;
+            NSString *error_text = job->error[0] != 0 ? [NSString stringWithUTF8String:job->error] : nil;
+            [job->controller finishImport:job->rc == 0 disc:disc_text error:error_text];
+            [job->controller release];
+            free(job);
+        });
+    });
+}
+
+static void pc_ios_import_progress(uint64_t copied, uint64_t total, void *user) {
+    PcIosImportJob *job = (PcIosImportJob *)user;
+    int percent = total != 0 ? (int)((copied * 100u) / total) : 0;
+    PcIosImportController *controller;
+
+    if (percent == job->last_percent && copied < total) {
+        return;
+    }
+    job->last_percent = percent;
+    controller = [job->controller retain];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [controller updateProgressPercent:percent];
+        [controller release];
+    });
+}
+
+- (void)startImportWithPaths:(NSArray<NSString *> *)paths legacy:(BOOL)legacy {
+    const char *sources[PC_IMPORT_MAX_SOURCES];
+    PcImportPlan plan;
+    char err[PC_IMPORT_ERR_MAX] = "";
+    NSUInteger count = paths.count;
+
+    if (count < 1) {
+        return;
+    }
+    if (count > PC_IMPORT_MAX_SOURCES) {
+        [self showError:@"Choose one disc image at a time: a .chd, or a .cue together with its .bin (or a single .bin)."];
+        return;
+    }
+    for (NSUInteger i = 0; i < count; i++) {
+        sources[i] = paths[i].UTF8String;
+    }
+    if (pc_import_make_plan(sources, (int)count, &plan, err, sizeof(err)) != 0) {
+        fprintf(stderr, "pc_game: ios import: rejected: %s\n", err);
+        [self showError:[NSString stringWithUTF8String:err]];
+        if (!legacy) {
+            pc_remove_incoming(config_path);
+        }
+        return;
+    }
+    [self beginImportPlan:&plan];
+}
+
+- (void)importTapped {
+    UIWindowScene *scene = pc_window_scene();
+    UIDocumentPickerViewController *picker;
+    NSMutableArray<UTType *> *types = [NSMutableArray array];
+    NSArray<NSString *> *extensions = @[@"cue", @"bin", @"chd"];
+
+    if (importing || scene == nil) {
+        return;
+    }
+    for (NSString *ext in extensions) {
+        UTType *type = [UTType typeWithFilenameExtension:ext];
+        if (type != nil) {
+            [types addObject:type];
+        }
+    }
+    if (types.count == 0) {
+        [self showError:@"This device cannot open the Files picker for disc images."];
+        return;
+    }
+    picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = YES;
+    picker.modalPresentationStyle = UIModalPresentationFormSheet;
+    [self presentViewController:picker animated:YES completion:nil];
+    [picker release];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSString *incoming = pc_import_incoming_dir(config_path);
+    NSMutableArray<NSString *> *staged = [NSMutableArray array];
+    NSError *fm_error = nil;
+
+    (void)controller;
+    if (urls.count < 1 || urls.count > PC_IMPORT_MAX_SOURCES) {
+        if (urls.count > PC_IMPORT_MAX_SOURCES) {
+            [self showError:@"Choose one disc image at a time: a .chd, or a .cue together with its .bin (or a single .bin)."];
+        }
+        return;
+    }
+    if (incoming == nil) {
+        [self showError:@"The app's Documents folder is not available."];
+        return;
+    }
+    [[NSFileManager defaultManager] removeItemAtPath:incoming error:nil];
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:incoming withIntermediateDirectories:YES attributes:nil
+                                    error:&fm_error]) {
+        [self showError:[NSString stringWithFormat:@"Cannot prepare the import folder: %@", fm_error.localizedDescription]];
+        return;
+    }
+    for (NSURL *url in urls) {
+        NSString *name = url.lastPathComponent;
+        NSString *dest;
+        NSURL *dest_url;
+
+        if (name == nil || name.length == 0) {
+            continue;
+        }
+        dest = [incoming stringByAppendingPathComponent:name];
+        dest_url = [NSURL fileURLWithPath:dest];
+        [[NSFileManager defaultManager] removeItemAtURL:dest_url error:nil];
+        fm_error = nil;
+        if (![[NSFileManager defaultManager] moveItemAtURL:url toURL:dest_url error:&fm_error]) {
+            pc_remove_incoming(config_path);
+            [self showError:[NSString stringWithFormat:@"Cannot copy the selected file into the app: %@",
+                                                       fm_error.localizedDescription]];
+            return;
+        }
+        [staged addObject:dest];
+    }
+    if (staged.count == 0) {
+        pc_remove_incoming(config_path);
+        [self showError:@"No file was selected."];
+        return;
+    }
+    [self startImportWithPaths:staged legacy:NO];
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    (void)controller;
+}
+
+- (void)legacyTapped {
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+
+    if (importing) {
+        return;
+    }
+    if (legacy_chd != nil) {
+        [paths addObject:legacy_chd];
+    } else if (legacy_cue != nil && legacy_bin != nil) {
+        [paths addObject:legacy_cue];
+        [paths addObject:legacy_bin];
+    }
+    if (paths.count != 0) {
+        [self startImportWithPaths:paths legacy:YES];
+    }
+}
+
+- (void)cancelTapped {
+    if (importing) {
+        return;
+    }
+    pc_remove_incoming(config_path);
+    if (replace_mode) {
+        PcIosImportController *me = [self retain];
+        [self dismissViewControllerAnimated:YES completion:^{
+            pc_ios_replace_closed(me);
+            [me release];
+        }];
+    } else {
+        ios_onboarding_result = 1;
+        ios_onboarding_done = 1;
+    }
+}
+
+- (void)finishImport:(BOOL)ok disc:(NSString *)disc error:(NSString *)message {
+    pc_remove_incoming(config_path);
+    if (ok) {
+        fprintf(stderr, "pc_game: ios import: imported %s -> %s\n",
+                disc != nil ? disc.UTF8String : "?", config_path.UTF8String);
+        [self refreshStorage];
+        if (replace_mode) {
+            PcIosImportController *me = [self retain];
+            [self dismissViewControllerAnimated:YES completion:^{
+                UIViewController *presenter = pc_current_top_view_controller();
+                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Disc image replaced"
+                    message:@"Close and reopen Mega Man Legends to play the new disc image."
+                    preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                if (presenter != nil) {
+                    [presenter presentViewController:alert animated:YES completion:nil];
+                }
+                pc_ios_replace_closed(me);
+                [me release];
+            }];
+        } else {
+            status_label.text = @"Disc image validated. Starting Mega Man Legends…";
+            progress_view.progress = 1.0f;
+            ios_onboarding_result = 0;
+            ios_onboarding_done = 1;
+        }
+        return;
+    }
+    fprintf(stderr, "pc_game: ios import: rejected: %s\n", message != nil ? message.UTF8String : "unknown error");
+    importing = NO;
+    import_button.enabled = YES;
+    legacy_button.enabled = YES;
+    cancel_button.enabled = YES;
+    progress_view.hidden = YES;
+    status_label.hidden = YES;
+    NSString *text = message != nil ? message : @"unknown error";
+    if ([text rangeOfString:@"BIN file named by this CUE"].location != NSNotFound) {
+        text = @"cannot open the BIN file named by this CUE — select the .cue and the .bin it names together.";
+    }
+    [self showError:[NSString stringWithFormat:@"Import failed: %@", text]];
+    [self refreshStorage];
+}
+
+@end
+
+@interface PcIosReplaceGestureTarget : NSObject
+- (void)longPressed:(UILongPressGestureRecognizer *)recognizer;
+@end
+
+static PcIosImportController *replace_controller;
+
+@implementation PcIosReplaceGestureTarget
+- (void)longPressed:(UILongPressGestureRecognizer *)recognizer {
+    (void)recognizer;
+    if (recognizer.state == UIGestureRecognizerStateBegan) {
+        pc_ios_show_replace_menu();
+    }
+}
+@end
+
+static void pc_ios_replace_closed(PcIosImportController *controller) {
+    if (replace_controller == controller) {
+        replace_controller = nil;
+        [controller release];
+    }
+}
+
+static void pc_ios_start_replace_import(void) {
+    UIViewController *top = pc_current_top_view_controller();
+    PcIosImportController *controller;
+
+    if (top == nil || replace_controller != nil) {
+        return;
+    }
+    controller = [[PcIosImportController alloc] initWithReplaceMode:YES
+        configPath:[NSString stringWithUTF8String:ios_config_path[0] != '\0' ? ios_config_path : ""]
+        documentsPath:[NSString stringWithUTF8String:ios_documents_path[0] != '\0' ? ios_documents_path : ""]];
+    controller.modalPresentationStyle = UIModalPresentationFullScreen;
+    replace_controller = controller;
+    [top presentViewController:controller animated:YES completion:nil];
+}
+
+static void pc_ios_show_replace_menu(void) {
+    UIViewController *top = pc_current_top_view_controller();
+    UIAlertController *alert;
+
+    if (top == nil || replace_controller != nil || [top isKindOfClass:[UIAlertController class]]) {
+        return;
+    }
+    alert = [UIAlertController alertControllerWithTitle:@"Disc Image"
+        message:@"Replace the imported disc image? The new image is used the next time you open Mega Man Legends."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Replace Disc Image…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        (void)action;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            pc_ios_start_replace_import();
+        });
+    }]];
+    [top presentViewController:alert animated:YES completion:nil];
+}
+
+static int pc_ios_skip_onboarding(void) {
+    const char *headless = getenv("MML_IOS_HEADLESS");
+    const char *disc = getenv("MML_IOS_DISC");
+    const char *cue = getenv("MML_IOS_CUE");
+    const char *args = getenv("MML_IOS_ARGS");
+
+    if (headless != NULL && strcmp(headless, "1") == 0) {
+        return 1;
+    }
+    if (disc != NULL && disc[0] != 0) {
+        return 1;
+    }
+    if (cue != NULL && cue[0] != 0) {
+        return 1;
+    }
+    if (args != NULL && args[0] != 0) {
+        char copy[1024];
+        char *save = NULL;
+        char *token;
+
+        if (strlen(args) < sizeof(copy)) {
+            snprintf(copy, sizeof(copy), "%s", args);
+            for (token = strtok_r(copy, " \t", &save); token != NULL; token = strtok_r(NULL, " \t", &save)) {
+                if (strcmp(token, "--cue") == 0 || strcmp(token, "--chd") == 0) {
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static int pc_ios_import_env(const char *config_path, const char *value) {
+    char *copy = strdup(value);
+    const char *sources[PC_IMPORT_MAX_SOURCES];
+    int count = 0;
+    char *save = NULL;
+    char *token;
+    PcImportPlan plan;
+    char err[PC_IMPORT_ERR_MAX] = "";
+    char disc[PC_IMPORT_PATH_MAX] = "";
+
+    /* This is the test-only import hook: on a rejected file stop before the game with exit status 2 (the same
+     * setup-error status the desktop player uses for an unusable disc), so scripts can assert the reason. */
+    if (copy == NULL) {
+        fprintf(stderr, "pc_game: ios import: out of memory\n");
+        fflush(stderr);
+        exit(2);
+    }
+    for (token = strtok_r(copy, ":", &save); token != NULL; token = strtok_r(NULL, ":", &save)) {
+        if (count >= PC_IMPORT_MAX_SOURCES) {
+            count++;
+            break;
+        }
+        sources[count++] = token;
+    }
+    if (count < 1 || count > PC_IMPORT_MAX_SOURCES) {
+        free(copy);
+        fprintf(stderr, "pc_game: ios import: MML_IOS_IMPORT_SOURCE needs one .chd/.bin path or a .cue:.bin pair\n");
+        fflush(stderr);
+        exit(2);
+    }
+    if (pc_import_make_plan(sources, count, &plan, err, sizeof(err)) != 0) {
+        free(copy);
+        fprintf(stderr, "pc_game: ios import: rejected: %s\n", err);
+        fflush(stderr);
+        exit(2);
+    }
+    if (pc_import_run(config_path, &plan, NULL, NULL, disc, sizeof(disc), err, sizeof(err)) != 0) {
+        free(copy);
+        fprintf(stderr, "pc_game: ios import: rejected: %s\n", err);
+        fflush(stderr);
+        exit(2);
+    }
+    free(copy);
+    fprintf(stderr, "pc_game: ios import: imported %s -> %s\n", disc, config_path);
+    return 0;
+}
+
+int pc_ios_first_run(const char *config_path, const char *documents) {
+    const char *env_import;
+
+    @autoreleasepool {
+        if (config_path != NULL) {
+            snprintf(ios_config_path, sizeof(ios_config_path), "%s", config_path);
+        }
+        if (documents != NULL) {
+            snprintf(ios_documents_path, sizeof(ios_documents_path), "%s", documents);
+        }
+        env_import = getenv("MML_IOS_IMPORT_SOURCE");
+        if (env_import != NULL && env_import[0] != 0) {
+            return pc_ios_import_env(config_path, env_import);
+        }
+        if (pc_ios_skip_onboarding()) {
+            fprintf(stderr, "pc_game: ios disc: onboarding skipped (explicit disc/headless/args override)\n");
+            return 0;
+        }
+        {
+            char disc[PC_IMPORT_PATH_MAX] = "";
+            char reason[PC_IMPORT_ERR_MAX] = "";
+            PcImportDiscState state = pc_import_check_config(config_path, disc, sizeof(disc), reason, sizeof(reason));
+
+            if (state == PC_IMPORT_DISC_OK) {
+                fprintf(stderr, "pc_game: ios disc: configured image valid: %s\n", disc);
+                return 0;
+            }
+            if (state == PC_IMPORT_DISC_INVALID) {
+                fprintf(stderr, "pc_game: ios disc: configured image unusable: %s\n", reason);
+            } else {
+                fprintf(stderr, "pc_game: ios disc: no disc configured; showing onboarding\n");
+            }
+            {
+                UIWindowScene *scene = pc_window_scene();
+                UIWindow *window;
+                PcIosImportController *controller;
+                NSString *error_text = nil;
+                NSString *legacy_cue = nil, *legacy_bin = nil, *legacy_chd = nil;
+                NSString *docs = documents != NULL ? [NSString stringWithUTF8String:documents] : nil;
+                NSFileManager *fm = [NSFileManager defaultManager];
+
+                if (scene == nil) {
+                    fprintf(stderr, "pc_game: ios onboarding: no UI window scene is available\n");
+                    return -1;
+                }
+                if (state == PC_IMPORT_DISC_INVALID) {
+                    error_text = [NSString stringWithFormat:@"The saved disc image could not be used: %s. Import a disc image to continue.",
+                                                           reason];
+                }
+                if (docs != nil) {
+                    NSString *cue = [docs stringByAppendingPathComponent:@"MML.cue"];
+                    NSString *bin = [docs stringByAppendingPathComponent:@"MML.bin"];
+                    NSString *chd = [docs stringByAppendingPathComponent:@"MML.chd"];
+                    if ([fm fileExistsAtPath:chd]) {
+                        legacy_chd = chd;
+                    }
+                    if ([fm fileExistsAtPath:cue] && [fm fileExistsAtPath:bin]) {
+                        legacy_cue = cue;
+                        legacy_bin = bin;
+                    }
+                }
+                controller = [[PcIosImportController alloc] initWithReplaceMode:NO
+                    configPath:[NSString stringWithUTF8String:config_path] documentsPath:docs];
+                [controller setInitialError:error_text];
+                [controller setLegacyCue:legacy_cue bin:legacy_bin chd:legacy_chd];
+                window = [[UIWindow alloc] initWithWindowScene:scene];
+                window.frame = scene.coordinateSpace.bounds;
+                window.windowLevel = UIWindowLevelNormal + 1.0;
+                window.rootViewController = controller;
+                [window makeKeyAndVisible];
+                ios_onboarding_done = 0;
+                ios_onboarding_result = 0;
+                fprintf(stderr, "pc_game: ios onboarding: shown (import picker ready)\n");
+                while (!ios_onboarding_done) {
+                    @autoreleasepool {
+                        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                                beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+                    }
+                }
+                window.hidden = YES;
+                window.rootViewController = nil;
+                [window release];
+                [controller release];
+                fprintf(stderr, "pc_game: ios onboarding: finished result=%d\n", ios_onboarding_result);
+                return ios_onboarding_result == 0 ? 0 : -1;
+            }
+        }
+    }
+}
+
+void pc_ios_install_replace_gesture(void) {
+    static BOOL installed;
+    PcIosReplaceGestureTarget *target;
+    UILongPressGestureRecognizer *gesture;
+    UIWindow *window;
+    UIView *view;
+
+    if (installed) {
+        return;
+    }
+    window = pc_key_window();
+    if (window == nil || window.rootViewController == nil) {
+        return;
+    }
+    view = window.rootViewController.view;
+    if (view == nil) {
+        return;
+    }
+    view.multipleTouchEnabled = YES;
+    target = [[PcIosReplaceGestureTarget alloc] init];
+    gesture = [[UILongPressGestureRecognizer alloc] initWithTarget:target action:@selector(longPressed:)];
+    gesture.numberOfTouchesRequired = 3;
+    gesture.minimumPressDuration = 1.0;
+    gesture.cancelsTouchesInView = NO;
+    [view addGestureRecognizer:gesture];
+    /* The target and gesture are owned by the view/static for the app's lifetime. */
+    [gesture retain];
+    [target retain];
+    [gesture release];
+    [target release];
+    installed = YES;
+    fprintf(stderr, "pc_game: ios disc: three-finger long-press replace menu installed\n");
 }
 
 #else

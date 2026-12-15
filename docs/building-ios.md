@@ -1,14 +1,15 @@
-# Building and running on iOS (bring-up spike, issues #25 and #26)
+# Building and running on iOS (issues #25, #26 and #27)
 
-This guide covers the first iOS milestone of the native PC port: an arm64 iOS build of the C/Objective-C++ game
-core, runtime, Metal presenter/R1 renderer and support libraries, a minimal `Mega Man Legends.app` bundle, and a
-bounded Simulator smoke that reaches the game's title screen. It also describes the iphoneos device slice compile
-and link check. This is a spike for milestone **iOS 1: iPhone port**; it is not the final iOS UI, distribution or
-input design.
+This guide covers the iOS port bring-up: an arm64 iOS build of the C/Objective-C++ game core, runtime, Metal
+presenter/R1 renderer and support libraries, a minimal `Mega Man Legends.app` bundle, the sandbox runtime, and the
+first-run disc-image import/onboarding screen (issue #27). It also describes the iphoneos device slice compile and
+link check. Playing/importing your own disc image as a user is covered in [Playing on iPhone and iPad](playing-iphone.md).
 
 **This repository contains no game data, disc image or assets, and no signing certificates, teams or provisioning
 profiles.** You need your own NTSC-U *Mega Man Legends* disc image (SLUS-00603) for the Simulator smoke; keep it
 outside the repository (for the smoke below it is copied only into the Simulator app's sandbox Documents folder).
+The app itself ships no disc: on a normal launch it opens the onboarding/import screen until a valid image is
+imported or configured.
 
 ## Current state
 
@@ -25,19 +26,42 @@ outside the repository (for the smoke below it is copied only into the Simulator
   `.metallib` files), validates it, and ad-hoc signs with `codesign` when available. The Info.plist uses
   `PC_APP_ID`/`PC_APP_NAME` from `src/pc/sdl/app_identity.h`, minimum iOS 16.0, arm64, iPhone + iPad device
   families, landscape-only orientations, hidden status bar, an empty `UILaunchScreen` (native resolution), the
-  `UIApplicationSceneManifest` routing SDL3's `SDLUIKitSceneDelegate`, indirect input events, and file sharing
-  keys for the spike's Documents disc import.
-- The iOS app has no command line. `pc_main.c` (compiled with `-DPC_IOS=1 -DPC_RELEASE`) synthesizes the player
-  arguments: `--play --presenter metal --gpu-renderer metal`, a disc from `MML_IOS_DISC`/`MML_IOS_CUE` or else
-  `$HOME/Documents/MML.cue` (then `$HOME/Documents/MML.chd`), and optional env controls `MML_IOS_HEADLESS=1`
-  (`--headless --no-audio`), `MML_IOS_FRAMES=N` (`--frames N`), `MML_IOS_ARGS`, `MML_IOS_PRESENTER`,
-  `MML_IOS_GPU_RENDERER`, `MML_IOS_UPSCALER`, `MML_IOS_UPSCALE_QUALITY`, `MML_IOS_SCALE`, `MML_IOS_CARD1` and
-  `MML_IOS_CARD1_SCRATCH`. This is a temporary spike path for #27 to replace with a real iOS front end.
+  `UIApplicationSceneManifest` routing SDL3's `SDLUIKitSceneDelegate`, indirect input events, and
+  `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace` (required by `--check` too) so the app's Documents
+  folder is visible in Files/Finder for disc-image import.
+- `src/pc/game/user_import.{c,h}` is the pure-C import path/plan/state/copy/swap/config layer (unit-tested); the
+  iOS-only `src/pc/gpu/metal/ios_runtime.mm` presents the UIKit onboarding screen and Files document picker
+  (`UIDocumentPickerViewController` with `UniformTypeIdentifiers`), shows progress/storage/errors, and installs the
+  in-game three-finger long-press **Disc Image → Replace Disc Image…** menu once the SDL window exists. The
+  importer copies the selected `.chd`, `.cue`+`.bin`, or single `.bin` (a single-track `MODE2/2352` `.cue` is
+  generated) into `$HOME/Documents/Mega Man Legends PC/import/current`, validates it with `pc_user_disc_check`
+  (the US `ROCK_NEO.EXE` SHA-1 fingerprint), then atomically swaps it in and writes the relative
+  `disc=import/current/<name>` path plus a recent entry into `config.ini`. A rejected import leaves the previous
+  image and `config.ini` unchanged and shows the reason for retry.
+- The iOS app has no command line. Before synthesizing the player arguments, `pc_main.c` (compiled with
+  `-DPC_IOS=1 -DPC_RELEASE`) calls `pc_ios_first_run(config, documents)`: when `config.ini` has no disc yet or its
+  saved disc fails validation it shows the onboarding screen until an import succeeds; a valid saved disc skips
+  onboarding and the normal `--play` path uses `config.ini`'s `disc=` unchanged (relative paths resolve beside the
+  config file). Explicit `MML_IOS_DISC`/`MML_IOS_CUE`, `MML_IOS_HEADLESS=1` (`--headless --no-audio`), or an
+  explicit `--cue`/`--chd` in `MML_IOS_ARGS` bypass onboarding (the old `$HOME/Documents/MML.cue` scan remains only
+  as a headless-smoke fallback). `MML_IOS_IMPORT_SOURCE` is the test hook that runs the same import backend on a
+  colon-separated `.chd`/`.bin` path or `.cue:.bin` pair inside the container before launch and exits 2 with
+  `ios import: rejected: ...` on a bad file. Other env controls: `MML_IOS_FRAMES=N` (`--frames N`),
+  `MML_IOS_ARGS`, `MML_IOS_PRESENTER`, `MML_IOS_GPU_RENDERER`, `MML_IOS_UPSCALER`, `MML_IOS_UPSCALE_QUALITY`,
+  `MML_IOS_SCALE`, `MML_IOS_CARD1` and `MML_IOS_CARD1_SCRATCH`.
 - **Verified on this host (Apple M1 Max, Xcode 27.2, iPhoneSimulator 27.2 SDK, iOS 26.5 iPhone 17 Pro
-  Simulator):** both SDK slices configure, build and link; the Simulator app launches, opens a UIKit SDL3 window
-  (`video=uikit`) with the Metal presenter (`presenter=metal`, device `Apple iOS simulator GPU`), reaches the
-  game's title state (`stage 1`, window `0x14` at pass 142) and renders the opening/title sequence in landscape.
-  The device `iphoneos` slice is compile/link-checked only (not installed on a physical device).
+  Simulator, issues #25-#27):** both SDK slices configure, build and link; the Simulator app launches, opens a
+  UIKit SDL3 window (`video=uikit`) with the Metal presenter (`presenter=metal`, device `Apple iOS simulator GPU`),
+  reaches the game's title state (`stage 1`, window `0x14` at pass 142) and renders the opening/title sequence in
+  landscape. A fresh container shows the onboarding screen; importing a local `MML.cue`+`MML.bin` through
+  `MML_IOS_IMPORT_SOURCE` copies/validates it into `Documents/Mega Man Legends PC/import/current`, saves
+  `disc=import/current/MML.cue` in `config.ini`, and launches to the title (headless and normal window); a relaunch
+  with that valid config skips onboarding and reaches the title with no `--cue` argument (the config disc applies);
+  a replacement `NewMML.cue`+`NewMML.bin` replaces `import/current` and updates `disc=`; a fake `bad.chd` is
+  rejected (`cannot open this CHD file`) with config and current image unchanged; removing the configured image
+  shows onboarding with `The saved disc image could not be used: file not found`. The Simulator Files picker button
+  itself is a manual tap (simctl has no UI tap injection; documented below). The device `iphoneos` slice is
+  compile/link-checked only (not installed on a physical device).
 - **Known Simulator limits documented by this spike:** the Simulator SDK has no `MetalFX.framework`, so the
   Simulator build compiles without MetalFX (`PC_METALFX=0`) and reports it unavailable; the iphoneos slice links
   it weakly and compiles the MetalFX code. The Simulator Metal device rejects framebuffer-fetch shaders
@@ -127,13 +151,64 @@ xcrun simctl boot "$UDID"
 xcrun simctl bootstatus "$UDID" -b
 xcrun simctl install "$UDID" "build/ios-sim/Mega Man Legends.app"
 
-# Copy the local disc into the app sandbox's Documents folder for the spike.
+# Copy the local disc into the app sandbox's Documents folder (runtime state only; never the repository).
 DATA=$(xcrun simctl get_app_container "$UDID" org.mml1.MegaManLegends data)
 mkdir -p "$DATA/Documents"
 cp /path/to/your/MML.cue /path/to/your/MML.bin "$DATA/Documents/"
 ```
 
-Bounded headless smoke (no window; reaches the title state and exits at the frame bound):
+### Onboarding and import checks (issue #27)
+
+Fresh install (no `config.ini` and no imported disc): launch normally and take a screenshot while it waits on
+onboarding, then terminate it:
+
+```sh
+xcrun simctl launch "$UDID" org.mml1.MegaManLegends
+sleep 4
+xcrun simctl io "$UDID" screenshot /tmp/mml-onboarding.png
+xcrun simctl terminate "$UDID" org.mml1.MegaManLegends
+```
+
+The log shows `pc_game: ios disc: no disc configured; showing onboarding` and
+`pc_game: ios onboarding: shown (import picker ready)`. To exercise the **Files picker** itself, tap **Import Disc
+Image…** in the Simulator (no UI tap injection is available in `simctl`), select `MML.chd` or select the `.cue`
+and its `.bin` together, and watch the progress/validation; the same flow is what a device uses.
+
+The import backend can be driven end to end (covering copy, validation, config persistence, replacement and
+rejection) without taps: copy the local disc into the container's `Documents` as above and run the test hook:
+
+```sh
+# Valid import + headless title run (the hook runs before onboarding/args).
+SIMCTL_CHILD_MML_IOS_IMPORT_SOURCE="$DATA/Documents/MML.cue:$DATA/Documents/MML.bin" \
+SIMCTL_CHILD_MML_IOS_HEADLESS=1 \
+SIMCTL_CHILD_MML_IOS_FRAMES=300 \
+SIMCTL_CHILD_MML_IOS_ARGS='--trace-state' \
+  xcrun simctl launch --console "$UDID" org.mml1.MegaManLegends
+```
+
+Expected: `pc_game: ios import: imported $DATA/Documents/Mega Man Legends PC/import/current/MML.cue -> .../config.ini`,
+`config.ini` has `disc=import/current/MML.cue` (relative), `import/current/` holds `MML.cue` and `MML.bin`, the
+args line has a disc (the headless fallback picks `Documents/MML.cue` when present, or the config disc when it is
+removed), and the run reaches `stage=1 window=0x00000014` and `frames 300 reached`.
+
+Remove the top-level `$DATA/Documents/MML.cue`/`MML.bin` copies and launch normally (no `MML_IOS_IMPORT_SOURCE`):
+the log shows `pc_game: ios disc: configured image valid: .../import/current/MML.cue`, onboarding is skipped, the
+args line has no `--cue` (the config disc applies), and the Metal window reaches the title (`video=uikit`,
+`pc_game: ios disc: three-finger long-press replace menu installed`, `state ... window=0x00000014`, `frames` bound).
+
+Replacement: prepare a second valid cue/bin under new names (for example `NewMML.cue` naming `NewMML.bin`) in
+`$DATA/Documents`, then run `MML_IOS_IMPORT_SOURCE="$DATA/Documents/NewMML.cue:$DATA/Documents/NewMML.bin"` with
+`MML_IOS_HEADLESS=1 MML_IOS_FRAMES=5`: `import/current` now holds only `NewMML.cue`+`NewMML.bin`, `config.ini`
+has `disc=import/current/NewMML.cue`, and the old files are gone. Rejection: pass a fake `bad.chd` (for example a
+text file) to `MML_IOS_IMPORT_SOURCE`; it logs `pc_game: ios import: rejected: cannot open this CHD file`, exits 2,
+and leaves `config.ini` and `import/current` byte-identical (the staging folder is removed).
+
+A missing/corrupt configured image opens onboarding with the error: delete `import/current/MML.cue` (or replace it
+with a foreign file), launch normally, and the screen shows `The saved disc image could not be used: ...`; the log
+has `pc_game: ios disc: configured image unusable: ...`. On a successful import the app leaves onboarding and opens
+the game window.
+
+### Bounded headless smoke
 
 ```sh
 SIMCTL_CHILD_MML_IOS_HEADLESS=1 \
@@ -158,7 +233,8 @@ SIMCTL_CHILD_MML_IOS_ARGS='--trace-state' \
 Expected startup lines include:
 
 ```text
-pc_game: ios args: pc_game --play --presenter metal --gpu-renderer metal --cue .../Documents/MML.cue ...
+pc_game: ios disc: configured image valid: .../Documents/Mega Man Legends PC/import/current/MML.cue
+pc_game: ios args: pc_game --play --presenter metal --gpu-renderer metal --frames 600 ...
 pc_game: video=uikit presenter=metal device=Apple iOS simulator GPU family=common arch=arm64 gpu=apple ... max_gpu_scale=6
 pc_game: gpu_renderer=metal unavailable: ... reading from a rendertarget is not supported; using the software GPU
 ```
@@ -183,20 +259,26 @@ bundle built before this change can be rebuilt with `tools/pc/ios_app.py`.
   `MTLStorageModePrivate` (the tile-based GPU/Simulator rejects `MTLStorageModeShared` for depth textures); the
   depth readback used by tests blits to a shared buffer instead of calling `getBytes:` on the private texture.
 - `tools/pc/configure_pc.py`: iOS architecture flags (`--platform ios`, `--ios-sdk`, `--metadata` snapshot),
-  UIKit/Metal/Foundation/QuartzCore frameworks, weak MetalFX only on iphoneos, C/ObjC++ rules, Mach-O arena
-  validation (`tools/pc/macho_arena.py` passes for both slices), no desktop launcher/test programs. Desktop
-  Darwin/Linux/Windows generation is unchanged.
+  UIKit/Metal/Foundation/QuartzCore/AVFoundation/UniformTypeIdentifiers frameworks, weak MetalFX only on iphoneos,
+  C/ObjC++ rules, Mach-O arena validation (`tools/pc/macho_arena.py` passes for both slices), no desktop
+  launcher/test programs. Desktop Darwin/Linux/Windows generation is unchanged.
 - `tools/pc/build_sdl3.py`, `tools/pc/build_libchdr.py`: `--ios-sdk iphonesimulator|iphoneos` configures CMake
   with `CMAKE_SYSTEM_NAME=iOS`, `CMAKE_OSX_SYSROOT`, `CMAKE_OSX_ARCHITECTURES=arm64`,
   `CMAKE_OSX_DEPLOYMENT_TARGET=16.0`.
 - `tools/pc/build_metal_shader.py`: `--sdk macosx|iphonesimulator|iphoneos` selects the metal compiler SDK and
   `-std=ios-metal2.3` with `-mios-simulator-version-min=16.0`/`-mios-version-min=16.0`.
 - `tools/pc/ios_app.py`: iOS bundle writer/validator (`Info.plist`, `PkgInfo`, arm64 Mach-O check, metallibs,
-  ad-hoc codesign when available, `--check`).
-- `src/pc/gpu/metal/ios_runtime.mm` + `src/pc/sdl/ios_runtime.h`: iOS-only AVAudioSession/container-home bridge;
-  `configure_pc.py` links `AVFoundation` on both iOS SDK slices. `src/pc/runtime/app_lifecycle.{c,h}` is the pure-C
-  lifecycle state machine, `src/pc/card/card_path.c` the testable default card path rule, and
-  `src/pc/sdl/{video,audio}.c` + `src/pc/gpu/metal/metal_presenter.mm` add the pause/resume/low-memory hooks.
+  ad-hoc codesign when available, `--check`); `verify_bundle` requires both file-sharing keys.
+- `src/pc/game/user_import.{c,h}`: pure-C import plan/path/state/copy/staging-swap/config logic with the relative
+  `disc=import/current/...` config value; `tests/test_pc_ios.py` builds it with a synthetic disc-check double.
+- `src/pc/gpu/metal/ios_runtime.mm` + `src/pc/sdl/ios_runtime.h`: iOS-only AVAudioSession/container-home bridge
+  plus the UIKit onboarding/import controller (`UIDocumentPickerViewController` with `.cue`/`.bin`/`.chd` content
+  types, `asCopy` picker copies staged then moved into `import/incoming`, background copy/validate with progress,
+  error/storage labels, legacy `Documents/MML.*` import button) and the three-finger long-press replace menu.
+  `configure_pc.py` links `AVFoundation` and `UniformTypeIdentifiers` on both iOS SDK slices.
+  `src/pc/runtime/app_lifecycle.{c,h}` is the pure-C lifecycle state machine, `src/pc/card/card_path.c` the testable
+  default card path rule, and `src/pc/sdl/{video,audio}.c` + `src/pc/gpu/metal/metal_presenter.mm` add the
+  pause/resume/low-memory hooks.
 - `src/pc/gpu/cap_policy.c`: MetalFX reason text now names macOS 13 / iOS 16.
 - `src/pc/game/pc_main.c`: `#include <SDL3/SDL_main.h>` and synthesized iOS arguments under `#ifdef PC_IOS`; the
   SDL3 iOS app delegate/scene entry (`SDL_main`/`SDL_RunApp`) is linked. Coroutines/ucontext and the Mach-O arena
@@ -204,9 +286,10 @@ bundle built before this change can be rebuilt with `tools/pc/ios_app.py`.
 
 ## Verification and tests
 
-Targeted unit tests (no disc, no data; include `test_pc_ios.py` for the bundle writer, Metal shader SDK flags,
-the iOS card-path rule and the pure-C lifecycle state machine, plus the iOS path tests in `test_pc_user.py` and the
-audio suspend/resume checks in `test_pc_sdl_macos.py`):
+Targeted unit tests (no disc, no data; include `test_pc_ios.py` for the bundle writer/file-sharing keys, Metal
+shader SDK flags, the iOS card-path rule, the pure-C lifecycle state machine and the pure-C import plan/path/state/
+config/copy/swap flow, plus the iOS path tests in `test_pc_user.py` and the audio suspend/resume checks in
+`test_pc_sdl_macos.py`):
 
 ```sh
 .venv/bin/python -m pytest -q \
@@ -231,20 +314,25 @@ The app container's `HOME` (or `NSHomeDirectory()` if `HOME` is missing/relative
 | What | iOS location |
 |---|---|
 | Player config | `$HOME/Documents/Mega Man Legends PC/config.ini` |
+| Imported disc image (issue #27) | `$HOME/Documents/Mega Man Legends PC/import/current/<name>.cue`/`.bin` or `.chd` |
+| Import staging/temp (cleared) | `$HOME/Documents/Mega Man Legends PC/import/{staging,incoming}` |
 | Memory cards | `$HOME/Documents/Mega Man Legends PC/card1.mcd` (card 2: `card2.mcd`) |
 | User-visible documents root | `$HOME/Documents` (`PcUserPaths.documents`) |
 | App-support cache/metadata root | `$HOME/Library/Application Support/Mega Man Legends PC` (`PcUserPaths.app_support`) |
 
 `Documents/Mega Man Legends PC` is inside the File Sharing/open-in-place `Documents` folder (the Info.plist keeps
 `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace`), is backed up with the app, and is visible in the
-Files app; relative `disc=`/`card1=`/`card2_path=` entries in `config.ini` resolve beside the config file there. The
-`Application Support` root is available for disc-import cache/metadata and other app-support data (no importer UI is in
-this runtime issue). The iOS default card path uses the same rule as `pc_user_paths` (`src/pc/card/card_path.c`).
-`pc_main.c`'s temporary no-command-line argument synthesis looks for a disc in this order: `MML_IOS_DISC`/`MML_IOS_CUE`
-or an explicit `--cue`/`--chd` in `MML_IOS_ARGS`; `$HOME/Documents/MML.cue` then `.chd` (the #25 spike location);
-`Documents/Mega Man Legends PC/MML.cue` then `.chd`; `Library/Application Support/Mega Man Legends PC/MML.cue` then
-`.chd`; and finally a `disc=` path in `config.ini` (relative to the config directory). No fork/exec or desktop
-launcher/helper is compiled into the iOS program.
+Files app; relative `disc=`/`card1=`/`card2_path=` entries in `config.ini` resolve beside the config file there.
+The `Application Support` root remains available for app-support cache/metadata. The iOS default card path uses the
+same rule as `pc_user_paths` (`src/pc/card/card_path.c`).
+
+The imported disc is stored under `Documents/Mega Man Legends PC/import/current` and configured as the relative
+`disc=import/current/<name>.cue` (or `.chd`) in `config.ini`; `pc_ios_first_run` validates that path before the
+game starts and opens onboarding with the reason when it is missing/unusable. Explicit `MML_IOS_DISC`/`MML_IOS_CUE`
+or an explicit `--cue`/`--chd` in `MML_IOS_ARGS` bypass onboarding; `MML_IOS_HEADLESS=1` bypasses onboarding and
+keeps the old `$HOME/Documents/MML.cue` then `.chd`, `Documents/Mega Man Legends PC/MML.cue`/`.chd`,
+`Library/Application Support/Mega Man Legends PC/MML.cue`/`.chd` fallback scan; otherwise the config `disc=` path
+applies. No fork/exec or desktop launcher/helper is compiled into the iOS program.
 
 ### App lifecycle
 
@@ -325,7 +413,7 @@ device frames continuing after resume. Config/card persistence can be checked by
 `Documents/import/`); `simctl uninstall` + `install` + copying `Documents` into the new container preserves the same
 card bytes.
 
-## Known gaps / remaining for #26-#30
+## Known gaps / remaining for #28-#30
 
 - **Physical device run and signing:** the iphoneos slice compiles/links and ad-hoc signs a bundle, but has not
   been installed/run on real hardware; a development team, provisioning profile and device signing are deferred,
@@ -334,10 +422,12 @@ card bytes.
   (`[[color(0)]]` render-target reads) at pipeline creation. The software GPU path with the Metal presenter is
   proven; a non-framebuffer-fetch R1 shader path or a device test is follow-up work. MetalFX is not in the
   Simulator SDK and is compile-disabled there; iphoneos compiles/links it weakly but it is untested on device.
-- **Real iOS front end:** replacing the temporary synthesized CLI/env defaults and `Documents/MML.*` disc import
-  with an on-device path/import UI and configuration (the config/cards/roots now live in the container sandbox,
-  `Documents/Mega Man Legends PC` and `Library/Application Support/Mega Man Legends PC`; app icon, launch assets
-  and a proper files/bundle flow are still future work).
+- **iOS front end follow-ups:** first-run onboarding, Files document-picker import (`.chd`, `.cue`+`.bin`, single
+  `.bin`), validation/rejection, config persistence, relaunch skip and the three-finger replace menu are implemented
+  and tested (#27), and config/cards/import live in the container sandbox. Remaining: app icon asset/launch
+  assets, a full in-game options/settings screen, folder-based picker browsing (the picker requires selecting a
+  `.cue` and its `.bin` together; a standalone `.bin` assumes one `MODE2/2352` track), and live reload/restart of
+  the running game after a replace (the new image is used on the next launch).
 - **Input and presentation on device:** touch controls/virtual pad, gamepad UI, orientation/safe-area/full-screen
   presentation and performance on device. Runtime lifecycle, sandbox paths, AVAudioSession interruption/route hooks,
   card flushing and save persistence are implemented and covered by pure tests plus the simulator background/resume

@@ -872,6 +872,9 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
             return NULL;
         }
         start_loading_text();
+#ifdef PC_IOS
+        pc_ios_install_replace_gesture();
+#endif
 #ifdef __APPLE__
         if (gpu_kind == PC_GPU_RENDERER_METAL) {
             if (!pc_video_uses_metal(f->video)) {
