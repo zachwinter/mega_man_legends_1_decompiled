@@ -100,6 +100,16 @@ audio and binding settings. A relative `disc=`/`card1=`/`card2_path=` resolves b
 scratch/metadata is under `Library/Application Support/Mega Man Legends PC`. See
 [Building and running on iOS](building-ios.md) for the lifecycle, audio session and card persistence details.
 
+## Installing the app on your iPhone/iPad
+
+Build, sign and install the app with your own Apple ID team and provisioning profile using the CLI workflow in
+[Building and running on iOS](building-ios.md) ("Device signing, packaging and installation"): personal/free
+Apple ID teams (7-day development profile) sign and install directly with `make ios-device-signed` +
+`make ios-device-install` (or `xcrun devicectl device install app`); paid teams use the same command for
+development/ad-hoc profiles or a distribution profile + `.ipa` for TestFlight/App Store Connect. The app icon
+and launch logo are original project-drawn assets (no game art); no certificates, teams, profiles or game data
+are included in the repository.
+
 ## Graphics, renderer and upscaling
 
 On a physical iPhone/iPad the app defaults to the native **Metal presenter + R1 Metal GPU renderer**
@@ -233,6 +243,9 @@ invalid-file rejection are checked programmatically with `MML_IOS_IMPORT_SOURCE`
 Known limitations: the Files picker needs a `.cue` and its `.bin` selected together (it does not browse a folder);
 a standalone `.bin` import assumes one `MODE2/2352` track; the in-game replacement menu appears in the current
 window on the next launch rather than restarting the running game; touch control settings are edited in `config.ini`
-(no in-game options screen yet); app icon/launch assets and a full options screen remain later iOS issues. Physical
-multi-touch, haptics, Bluetooth controller hardware and device rendering/thermal behavior are validated on hardware
-in issue #30.
+(no in-game options screen yet). The original app icon/launch assets and device signing/packaging workflow are in
+place; physical-device checks (R1/MetalFX/thermal/battery, real multi-touch and haptics, Bluetooth controllers,
+audio route/interruption, card save across relaunch) still need a real iPhone/iPad and are tracked in issue #30
+(use `tools/pc/ios_device_check.py` / `make ios-device-checklist` for the repeatable checklist and logs). The
+Simulator has no R1 framebuffer fetch and no MetalFX framework, so those are device-only; see the device
+checklist in [Building and running on iOS](building-ios.md).

@@ -2,6 +2,7 @@
 tools/pc/build_metal_shader.py. Synthetic Mach-O headers only (never game code or data); no simulator, Xcode project or
 code signing is needed by these unit tests."""
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
@@ -18,9 +19,20 @@ import ios_app  # noqa: E402
 APP_NAME, APP_ID = ios_app.app_identity()
 
 
-def fake_macho(cpu=ios_app.CPU_ARM64, filetype=ios_app.MH_EXECUTE):
-    """A minimal 32-byte 64-bit Mach-O header (MH_MAGIC_64, cpu, filetype, 0 load commands)."""
-    return ios_app.MH_MAGIC_64 + struct.pack("<IIIII", cpu, 0, filetype, 0, 0) + b"\0" * 8
+def fake_macho(cpu=ios_app.CPU_ARM64, filetype=ios_app.MH_EXECUTE, platform=2, minos=(16, 0, 0)):
+    """A minimal arm64 64-bit Mach-O executable header plus one LC_BUILD_VERSION command."""
+    packed = (minos[0] << 16) | (minos[1] << 8) | minos[2]
+    load = struct.pack("<IIIIII", ios_app.LC_BUILD_VERSION, 24, platform, packed, 0, 0)
+    return ios_app.MH_MAGIC_64 + struct.pack("<IIIII", cpu, 0, filetype, 1, len(load)) + b"\0" * 8 + load
+
+
+def write_metallibs(directory, markers=()):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in ("presenter.metallib", "upscaler.metallib", "gpu.metallib"):
+        data = b"" if name in markers else b"MTLB" + name.encode()
+        (directory / name).write_bytes(data)
+    return directory
 
 
 def files_under(directory):
@@ -47,7 +59,10 @@ def test_ios_info_plist_has_landscape_iphone_ipad_and_sdl_scene_delegate():
     assert sim["UISupportedInterfaceOrientations"] == ["UIInterfaceOrientationLandscapeLeft",
                                                        "UIInterfaceOrientationLandscapeRight"]
     assert sim["UISupportedInterfaceOrientations~ipad"] == sim["UISupportedInterfaceOrientations"]
-    assert sim["UILaunchScreen"] == {}
+    assert sim["UILaunchScreen"] == {"UIImageName": "LaunchLogo", "UIImageRespectsSafeAreaInsets": True}
+    assert sim["CFBundleIconName"] == "AppIcon"
+    assert sim["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconName"] == "AppIcon"
+    assert sim["CFBundleIcons~ipad"]["CFBundlePrimaryIcon"]["CFBundleIconFiles"] == ["AppIcon60x60", "AppIcon76x76"]
     scene = sim["UIApplicationSceneManifest"]["UISceneConfigurations"]["UIWindowSceneSessionRoleApplication"][0]
     assert scene["UISceneDelegateClassName"] == "SDLUIKitSceneDelegate"
     assert sim["UIApplicationSupportsIndirectInputEvents"] is True
@@ -59,20 +74,22 @@ def test_ios_info_plist_has_landscape_iphone_ipad_and_sdl_scene_delegate():
     assert device["DTPlatformName"] == "iphoneos"
 
 
-def test_ios_bundle_layout_metallibs_and_check(tmp_path, capsys):
+def test_ios_bundle_layout_assets_metallibs_and_check(tmp_path, capsys):
     program = tmp_path / "pc_game"
-    program.write_bytes(fake_macho())
-    metallibs = tmp_path / "metallibs"
-    metallibs.mkdir()
-    for name in ("presenter.metallib", "upscaler.metallib", "gpu.metallib"):
-        (metallibs / name).write_bytes(b"MTLB" + name.encode())
+    program.write_bytes(fake_macho(platform=7))
+    metallibs = write_metallibs(tmp_path / "metallibs")
     out = tmp_path / "out"
     rc = ios_app.main(["--program", str(program), "--out", str(out), "--metallib-dir", str(metallibs),
                        "--version", "1.2.3", "--no-sign"])
     assert rc == 0, capsys.readouterr().err
     bundle = out / f"{APP_NAME}.app"
-    assert files_under(bundle) == ["Info.plist", "PkgInfo", "gpu.metallib", "pc_game",
-                                   "presenter.metallib", "upscaler.metallib"]
+    files = files_under(bundle)
+    for required in ("Info.plist", "PkgInfo", "pc_game", "presenter.metallib", "upscaler.metallib",
+                     "gpu.metallib", "LaunchLogo.png", "AppIcon60x60@2x.png", "AppIcon76x76@2x~ipad.png",
+                     "AppIcon1024.png"):
+        assert required in files, required
+    if (bundle / "Assets.car").exists():
+        assert (bundle / "Assets.car").read_bytes().startswith(b"BOMStore")
     assert (bundle / "pc_game").read_bytes() == program.read_bytes()
     assert (bundle / "PkgInfo").read_bytes() == b"APPL????"
     info = plistlib.loads((bundle / "Info.plist").read_bytes())
@@ -80,52 +97,81 @@ def test_ios_bundle_layout_metallibs_and_check(tmp_path, capsys):
     assert info["MinimumOSVersion"] == "16.0"
     assert ios_app.verify_bundle(bundle) == info
     assert ios_app.main(["--check", str(bundle)]) == 0
-    assert "ios_app: OK" in capsys.readouterr().out
+    out_text = capsys.readouterr().out
+    assert "ios_app: OK" in out_text and "icon+launch+metallibs" in out_text
 
 
-def test_ios_bundle_device_metadata_and_empty_metallib_skipped(tmp_path):
+def test_ios_bundle_icon_and_launch_are_project_drawn(tmp_path):
+    program = tmp_path / "pc_game"
+    program.write_bytes(fake_macho(platform=7))
+    metallibs = write_metallibs(tmp_path / "metallibs")
+    out = tmp_path / "out"
+    assert ios_app.main(["--program", str(program), "--out", str(out), "--metallib-dir", str(metallibs),
+                         "--no-sign"]) == 0
+    bundle = out / f"{APP_NAME}.app"
+    sys.path.insert(0, str(ROOT / "tests"))
+    import test_pc_app_icon as icon_tests
+    for name, size in (("AppIcon60x60@2x.png", 120), ("AppIcon76x76@2x~ipad.png", 152),
+                       ("AppIcon60x60@3x.png", 180), ("AppIcon1024.png", 1024), ("LaunchLogo.png", 512)):
+        rows = icon_tests.png_rgba((bundle / name).read_bytes())
+        assert len(rows) == size and len(rows[0]) == size
+        if name not in ("AppIcon60x60@2x.png", "AppIcon76x76@2x~ipad.png"):
+            # actool may re-encode its two primary icons (zeroing transparent RGB); our originals keep the cyan fill
+            icon_tests.check_desktop_icon(rows, size)
+
+
+def test_ios_bundle_device_metadata_and_empty_metallib_fallback_markers(tmp_path):
     program = tmp_path / "pc_game"
     program.write_bytes(fake_macho())
-    metallibs = tmp_path / "metallibs"
-    metallibs.mkdir()
-    (metallibs / "presenter.metallib").write_bytes(b"\0" * 4)      # a non-empty metallib is copied
-    (metallibs / "upscaler.metallib").write_bytes(b"")             # an empty fallback marker is not
+    metallibs = write_metallibs(tmp_path / "metallibs", markers=("upscaler.metallib", "gpu.metallib"))
     out = tmp_path / "out"
     assert ios_app.main(["--program", str(program), "--out", str(out), "--platform", "device",
                          "--metallib-dir", str(metallibs), "--no-sign"]) == 0
     bundle = out / f"{APP_NAME}.app"
-    assert files_under(bundle) == ["Info.plist", "PkgInfo", "pc_game", "presenter.metallib"]
+    files = files_under(bundle)
+    for required in ("Info.plist", "PkgInfo", "pc_game", "presenter.metallib", "upscaler.metallib",
+                     "gpu.metallib"):
+        assert required in files
+    assert (bundle / "upscaler.metallib").stat().st_size == 0       # runtime-source fallback marker kept
     info = plistlib.loads((bundle / "Info.plist").read_bytes())
     assert info["CFBundleSupportedPlatforms"] == ["iPhoneOS"] and info["DTPlatformName"] == "iphoneos"
+    assert ios_app.verify_bundle(bundle)["CFBundleSupportedPlatforms"] == ["iPhoneOS"]
 
 
 def test_ios_bundle_is_replaced_and_rejects_bad_programs_and_versions(tmp_path, capsys):
     program = tmp_path / "pc_game"
-    program.write_bytes(fake_macho())
+    program.write_bytes(fake_macho(platform=7))
+    metallibs = write_metallibs(tmp_path / "metallibs")
     out = tmp_path / "out"
-    assert ios_app.main(["--program", str(program), "--out", str(out), "--no-sign"]) == 0
+    assert ios_app.main(["--program", str(program), "--out", str(out), "--metallib-dir", str(metallibs),
+                         "--no-sign"]) == 0
     stale = out / f"{APP_NAME}.app" / "stale.txt"
     stale.write_text("old")
-    assert ios_app.main(["--program", str(program), "--out", str(out), "--no-sign"]) == 0
+    assert ios_app.main(["--program", str(program), "--out", str(out), "--metallib-dir", str(metallibs),
+                         "--no-sign"]) == 0
     assert not stale.exists()
     bad = tmp_path / "bad"
-    bad.write_bytes(fake_macho(cpu=0x01000007))                    # x86_64 is not an iOS arm64 slice
-    assert ios_app.main(["--program", str(bad), "--out", str(tmp_path / "badout"), "--no-sign"]) == 1
+    bad.write_bytes(fake_macho(cpu=0x01000007, platform=7))                    # x86_64 is not an iOS arm64 slice
+    assert ios_app.main(["--program", str(bad), "--out", str(tmp_path / "badout"),
+                         "--metallib-dir", str(metallibs), "--no-sign"]) == 1
     assert "not an arm64" in capsys.readouterr().err
     bad.write_bytes(b"not a Mach-O")
-    assert ios_app.main(["--program", str(bad), "--out", str(tmp_path / "badout2"), "--no-sign"]) == 1
+    assert ios_app.main(["--program", str(bad), "--out", str(tmp_path / "badout2"),
+                         "--metallib-dir", str(metallibs), "--no-sign"]) == 1
     assert "not a thin 64-bit Mach-O" in capsys.readouterr().err
     with pytest.raises(ios_app.BuildError, match="letters, digits"):
         ios_app.validate_version("1.0; rm -rf /")
     with pytest.raises(ios_app.BuildError, match="minimum iOS version"):
         ios_app.validate_min_version("sixteen")
+    with pytest.raises(ios_app.BuildError, match="below the iOS 16.0"):
+        ios_app.validate_min_version("15.0")
 
 
 def test_ios_verify_bundle_rejects_missing_plist_and_scene(tmp_path):
     bundle = tmp_path / f"{APP_NAME}.app"
     bundle.mkdir()
     program = bundle / "pc_game"
-    program.write_bytes(fake_macho())
+    program.write_bytes(fake_macho(platform=7))
     program.chmod(0o755)
     with pytest.raises(ios_app.BuildError, match="missing Info.plist"):
         ios_app.verify_bundle(bundle)
@@ -134,6 +180,67 @@ def test_ios_verify_bundle_rejects_missing_plist_and_scene(tmp_path):
     (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
     with pytest.raises(ios_app.BuildError, match="UIApplicationSceneManifest"):
         ios_app.verify_bundle(bundle)
+
+
+def test_ios_bundle_verifier_checks_macho_platform_minos_icon_and_metallibs(tmp_path):
+    program = tmp_path / "pc_game"
+    program.write_bytes(fake_macho(platform=2))
+    metallibs = write_metallibs(tmp_path / "metallibs")
+    out = tmp_path / "out"
+    assert ios_app.main(["--program", str(program), "--out", str(out), "--platform", "device",
+                         "--metallib-dir", str(metallibs), "--no-sign"]) == 0
+    bundle = out / f"{APP_NAME}.app"
+    # Simulator Mach-O platform cannot pass as a device bundle.
+    sim_program = tmp_path / "sim_pc_game"
+    sim_program.write_bytes(fake_macho(platform=7))
+    with pytest.raises(ios_app.BuildError, match="does not match the bundle platform"):
+        ios_app.check_macho_executable(sim_program.read_bytes(), "sim", "ios", "16.0")
+    below = tmp_path / "old_pc_game"
+    below.write_bytes(fake_macho(platform=2, minos=(15, 0, 0)))
+    with pytest.raises(ios_app.BuildError, match="below 16.0"):
+        ios_app.check_macho_executable(below.read_bytes(), "old", "ios", "16.0")
+    too_new = tmp_path / "future_pc_game"
+    too_new.write_bytes(fake_macho(platform=2, minos=(18, 0, 0)))
+    with pytest.raises(ios_app.BuildError, match="above Info.plist MinimumOSVersion"):
+        ios_app.check_macho_executable(too_new.read_bytes(), "future", "ios", "16.0")
+    # Missing/corrupt icon and metallib are refused by --check/verify_bundle.
+    icon = bundle / "AppIcon1024.png"
+    saved = icon.read_bytes()
+    icon.unlink()
+    with pytest.raises(ios_app.BuildError, match="missing app icon"):
+        ios_app.verify_bundle(bundle)
+    icon.write_bytes(saved)
+    lib = bundle / "gpu.metallib"
+    saved = lib.read_bytes()
+    lib.write_bytes(b"not a metallib")
+    with pytest.raises(ios_app.BuildError, match="not a metallib"):
+        ios_app.verify_bundle(bundle)
+    lib.write_bytes(saved)
+    lib.unlink()
+    with pytest.raises(ios_app.BuildError, match="missing Metal shader library"):
+        ios_app.verify_bundle(bundle)
+    lib.write_bytes(saved)
+    assert ios_app.verify_bundle(bundle)
+
+
+def test_ios_device_outputs_use_the_sandbox_build_root():
+    source = (ROOT / "src/pc/game/pc_main.c").read_text()
+    start = source.index("static int dev_root_init(")
+    block = source[start:source.index("\n}", start) + 2]
+    assert "#ifdef PC_IOS" in block and "pc_user_paths_for(PC_USER_PLATFORM_IOS" in block
+    assert 'snprintf(outdir, sizeof(outdir), "%s/build", dev_root)' in block
+    assert "mkdir(outdir, 0755)" in block
+
+
+def test_ios_makefile_has_device_signing_and_validation_targets():
+    text = (ROOT / "Makefile").read_text()
+    for target in ("ios-device-signed", "ios-device-ipa", "ios-device-check", "ios-device-signed-check",
+                   "ios-device-install", "ios-device-checklist", "ios-check-sim", "ios-check-device"):
+        assert re.search(r"^" + re.escape(target) + r":", text, re.M), target
+    assert "tools/pc/ios_device.py sign" in text
+    assert "tools/pc/ios_device_check.py run" in text
+    assert "IOS_SIGN_IDENTITY" in text and "IOS_PROFILE" in text and "IOS_DEVICE_UDID" in text
+    assert "ios-*: macOS-only" in text
 
 
 def test_embedded_metal_shaders_match_sources_for_ios_runtime_fallback():

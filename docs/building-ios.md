@@ -1,10 +1,11 @@
-# Building and running on iOS (issues #25-#29)
+# Building and running on iOS (issues #25-#30)
 
 This guide covers the iOS port bring-up: an arm64 iOS build of the C/Objective-C++ game core, runtime, Metal
 presenter/R1 renderer and support libraries, a minimal `Mega Man Legends.app` bundle, the sandbox runtime, and the
-first-run disc-image import/onboarding screen (issue #27), and the iOS Metal renderer/upscaler bring-up and
-iPhone/iPad scale policy (issue #28). It also describes the iphoneos device slice compile and link check.
-Playing/importing your own disc image as a user is covered in [Playing on iPhone and iPad](playing-iphone.md).
+first-run disc-image import/onboarding screen (issue #27), the iOS Metal renderer/upscaler bring-up and
+iPhone/iPad scale policy (issue #28), touch controls/controllers (issue #29), and the device packaging/signing,
+original icon/launch assets, validation runner and performance pass (issue #30). Playing/importing your own disc
+image as a user is covered in [Playing on iPhone and iPad](playing-iphone.md).
 
 **This repository contains no game data, disc image or assets, and no signing certificates, teams or provisioning
 profiles.** You need your own NTSC-U *Mega Man Legends* disc image (SLUS-00603) for the Simulator smoke; keep it
@@ -54,13 +55,32 @@ imported or configured.
   and persisted in `config.ini`; `MML_TOUCH_INJECT` is the scripted touch test hook through the real SDL finger ->
   pad mask path, and `UIImpactFeedbackGenerator` supplies optional light button haptics. Desktop input is unchanged
   (touch stays off on desktop unless the test hook forces it).
-- `tools/pc/ios_app.py` writes the flat iOS app bundle (`Info.plist`, `PkgInfo`, `pc_game`, and any non-empty
-  `.metallib` files), validates it, and ad-hoc signs with `codesign` when available. The Info.plist uses
+- `tools/pc/ios_app.py` writes the flat iOS app bundle (`Info.plist`, `PkgInfo`, `pc_game`, the three
+  `.metallib` files, and the project's original app-icon/launch PNGs plus `Assets.car` when Xcode's `actool` is
+  available), validates it, and ad-hoc signs with `codesign` when available. The icon and launch images are drawn
+  at build time by the project's own `pc_desktop_icon_pixels` (`src/pc/sdl/app_identity.c` via
+  `tools/pc/macos/app_icon.c`); no game art or third-party art is embedded. The Info.plist uses
   `PC_APP_ID`/`PC_APP_NAME` from `src/pc/sdl/app_identity.h`, minimum iOS 16.0, arm64, iPhone + iPad device
-  families, landscape-only orientations, hidden status bar, an empty `UILaunchScreen` (native resolution), the
-  `UIApplicationSceneManifest` routing SDL3's `SDLUIKitSceneDelegate`, indirect input events, and
-  `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace` (required by `--check` too) so the app's Documents
-  folder is visible in Files/Finder for disc-image import.
+  families, landscape-only orientations, hidden status bar, a `UILaunchScreen` naming the `LaunchLogo` image,
+  `CFBundleIconName`/`CFBundleIcons` (`AppIcon`), the `UIApplicationSceneManifest` routing SDL3's
+  `SDLUIKitSceneDelegate`, indirect input events, and `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace`
+  (required by `--check` too) so the app's Documents folder is visible in Files/Finder for disc-image import.
+  `--check` validates the arm64 `LC_BUILD_VERSION` platform/minimum OS (iOS 16+), plist orientations/status
+  bar/scene/file-sharing keys, icon/launch PNG dimensions and optional `Assets.car`, and all three metallibs
+  (a valid `MTLB` library or the empty runtime-source fallback marker).
+- **Device packaging/signing and validation (issue #30):** `tools/pc/ios_device.py` embeds a user-supplied
+  provisioning profile (`embedded.mobileprovision`), writes the app's entitlements plist, signs with the user's
+  identity/team/profile (`--generate-entitlement-der`, `--timestamp=none` for development, `--timestamp` for
+  App Store distribution), verifies the signed bundle, packages a `Payload/` `.ipa`, and installs/launches with
+  `xcrun devicectl`. `tools/pc/ios_device_check.py` is the repeatable checklist and bounded simulator/device
+  validation runner (title -> New Game -> first ruin, Metal/FSR1/flicker log checks, perf CSV/RSS/optional
+  `--audio-wav`/frame dumps, report JSON/Markdown under `build/ios-check/`). No signing identity, team, profile
+  or packaged IPA is committed; `.gitignore` and `tools/check_hygiene.py` reject those extensions.
+- **Developer outputs on iOS:** on iOS `pc_main.c`'s release data root (`PC_DATA_ROOT`, used to confine
+  `--perf-log`, `--audio-wav`, `--dump-frame`, `--spu-snaps`) is the writable sandbox folder
+  `$HOME/Documents/Mega Man Legends PC`, creating `build/` there; captures are therefore visible in the Files
+  app and can be copied back to `build/ios-check/` (the Simulator runner does this automatically). Player
+  discs/cards/config still use the existing sandbox paths, and desktop build roots are unchanged.
 - `src/pc/game/user_import.{c,h}` is the pure-C import path/plan/state/copy/swap/config layer (unit-tested); the
   iOS-only `src/pc/gpu/metal/ios_runtime.mm` presents the UIKit onboarding screen and Files document picker
   (`UIDocumentPickerViewController` with `UniformTypeIdentifiers`), shows progress/storage/errors, and installs the
@@ -163,9 +183,11 @@ PC_JOBS=2 make ios-app
 The first build configures and builds SDL3 (`build/ios-sim/sdl3`), libchdr (`build/ios-sim/chdr`), the game
 archives (`libgame.a`, `libpcovl.a`, `libpcstubs.a`, `libpcrt.a`, `libpcsdl.a`), Dear ImGui (`libimgui.a`), the
 three `.metallib` shader files, `syms.o`, and `build/ios-sim/pc_game`. The app bundle contains `pc_game`,
-`Info.plist`, `PkgInfo` and the non-empty `.metallib` files; no game data is copied. `--no-sign` skips ad-hoc
-`codesign`, `--version V`/`--min-version V` change the plist versions, and `--check APP` verifies an existing
-bundle.
+`Info.plist`, `PkgInfo`, the original icon/launch PNGs (plus `Assets.car` when `actool` ran) and the three
+`.metallib` files (an empty file is the runtime-MSL-source fallback marker when the downloadable Metal Toolchain
+component is absent); no game data is copied. `--no-sign` skips ad-hoc `codesign`, `--version V`/`--min-version
+V` change the plist versions, `--bundle-id ID` overrides the identifier for a user's provisioning profile, and
+`--check APP` validates the arm64 Mach-O/platform/minimum OS, plist keys, icons/launch image, and metallibs.
 
 ### Device slice compile/link check
 
@@ -178,15 +200,122 @@ PC_JOBS=2 nice -n 19 ninja -f build/ios-device/build.ninja -j2
 ```
 
 This builds the arm64 `arm64-apple-ios16.0` slice against the iPhoneOS SDK (with `MetalFX` weak-linked), links
-`build/ios-device/pc_game` and ad-hoc signs the device bundle for metadata/signature checking. Installing on a
-physical iPhone still needs an Apple development team/provisioning profile outside this repository; that is
-deferred to the device/on-hardware issues. Inspect the slices with:
+`build/ios-device/pc_game` and writes/validates the ad-hoc-signed device bundle with the original icon/launch
+assets. That ad-hoc bundle is only a compile/link/packaging check; install it on a physical iPhone with your own
+Apple developer team/profile using the signing workflow below. Inspect the slices with:
 
 ```sh
 lipo -info build/ios-sim/pc_game build/ios-device/pc_game
 otool -l build/ios-sim/pc_game | grep -A4 LC_BUILD_VERSION
 otool -l build/ios-device/pc_game | grep -A4 LC_BUILD_VERSION
 ```
+
+## Device signing, packaging and installation (issue #30)
+
+**No signing identity, Apple team, provisioning profile, certificate or game data is in this repository.** The
+device workflow uses your own Apple ID/team and profile from the Mac's keychain/Xcode; signed outputs and
+entitlements stay under `build/ios-device/` (ignored), never committed. `make ios-device-app` validates the
+unsigned/ad-hoc device bundle; `tools/pc/ios_device.py` does the real device signing.
+
+### 1. Prepare the device and Xcode
+
+- On the iPhone/iPad: update to iOS 16+, unlock, connect/trust this Mac, enable **Settings → Privacy &
+  Security → Developer Mode** (reboot when asked), and keep the device unlocked while installing.
+- In Xcode: **Xcode → Settings → Accounts → + → Apple ID**, sign in, select the team and click **Manage
+  Certificates**. Xcode can create the Apple Development certificate and a development provisioning profile for
+  your bundle id (`org.mml1.MegaManLegends` by default, or a custom `IOS_BUNDLE_ID`; personal/free teams may need a
+  custom bundle id if the default is not available to your team).
+- Check identities and profiles (metadata only, no secrets printed):
+  ```sh
+  security find-identity -v -p codesigning
+  .venv/bin/python tools/pc/ios_device.py profiles
+  xcrun devicectl list devices
+  ```
+  Profiles downloaded from the Apple Developer portal can be passed by path too. `--profile-uuid UUID` searches
+  `~/Library/MobileDevice/Provisioning Profiles` and `~/Library/Developer/Xcode/UserData/Provisioning Profiles`.
+
+### 2. Personal/free Apple ID team (7-day development profile)
+
+A free personal team gives an **Apple Development** certificate and a development profile valid about 7 days
+(limited registered devices). Build the validated device bundle, sign it, and install it:
+
+```sh
+PC_JOBS=2 make ios-device-app
+make ios-device-signed \
+  IOS_SIGN_IDENTITY='Apple Development: Your Name (TEAMID)' \
+  IOS_PROFILE_UUID=<profile-uuid>
+# or IOS_PROFILE=/path/to/profile.mobileprovision; add IOS_BUNDLE_ID=com.you.mmltest if the profile uses one
+make ios-device-install IOS_DEVICE_UDID=<device-udid-or-name>
+# equivalent direct commands:
+xcrun devicectl device install app --device <udid> "build/ios-device/signed/Mega Man Legends.app"
+xcrun devicectl device process launch --device <udid> --console org.mml1.MegaManLegends
+```
+
+`ios-device-signed` calls `tools/pc/ios_device.py sign`; add `IOS_DEVICE_SIGN_ARGS=--dry-run` first to print the
+profile/entitlement checks and the exact `codesign`/verification commands without writing anything. The signed bundle is
+`build/ios-device/signed/Mega Man Legends.app`, with `embedded.mobileprovision` and the entitlements plist beside
+it (`build/ios-device/signed/Mega Man Legends.entitlements`). A personal profile expires after ~7 days: rebuild
+with the same command (`make ios-device-signed`) and reinstall. If iOS asks you to trust the developer certificate,
+follow **Settings → General → VPN & Device Management**.
+
+### 3. Paid team (development, ad-hoc or TestFlight/App Store)
+
+The same `sign` command accepts any development, ad-hoc, enterprise or App Store distribution profile; it reads
+the profile kind (`development`, `ad-hoc`, `app-store`, `enterprise`), checks the team/bundle-id wildcard, expiry,
+provisioned devices and embedded entitlements, and refuses mismatches. For a distribution/TestFlight build use a
+profile whose `get-task-allow` is false and no `ProvisionedDevices` (`kind=app-store`), sign with your
+`Apple Distribution: ...` identity, and package the `.ipa`:
+
+```sh
+make ios-device-ipa \
+  IOS_SIGN_IDENTITY='Apple Distribution: Your Team (TEAMID)' \
+  IOS_PROFILE=/path/to/AppStore.mobileprovision \
+  IOS_TEAM=TEAMID IOS_IPA=build/ios-device/MegaManLegends.ipa
+# validates and packages the signed app; the IPA is Payload/Mega Man Legends.app/...
+.venv/bin/python tools/pc/ios_device.py check "build/ios-device/signed/Mega Man Legends.app"
+```
+
+Upload the distribution IPA from the App Store Connect API key/keychain with Apple's **Transporter** app or
+`xcrun altool --upload-app --type ios -f build/ios-device/MegaManLegends.ipa --apiKey KEY --apiIssuer ISSUER`
+(keep API keys out of the repo/environment files), then distribute it through TestFlight in App Store Connect.
+A development/ad-hoc IPA can also be installed on registered devices with Apple Configurator or Xcode. An App
+Store listing, privacy metadata, export compliance and third-party notices for the App Store are outside this
+document; the app contains no game data and users import their own disc.
+
+There is intentionally no generated `.xcodeproj`: the C/CMake/Ninja build and `ios_device.py` are the complete
+command-line workflow (Xcode is only used for its SDK, `actool`, `codesign`, profiles, `devicectl` and optional
+profile management). Xcode's **Window → Devices and Simulators** (or `xcrun devicectl`) shows install/launch logs
+if you prefer the GUI.
+
+### 4. Repeatable validation checklist and performance runner
+
+`tools/pc/ios_device_check.py` (also `make ios-device-checklist`, `make ios-check-sim`, `make ios-check-device`)
+records the checklist and runs bounded scenarios on a booted Simulator or an attached physical device, writing
+all logs/reports/perf data under `build/ios-check/<mode>-<timestamp>/`:
+
+```sh
+.venv/bin/python tools/pc/ios_device_check.py list
+# Simulator bounded title/New Game/perf/import smoke (local disc copied into the container only, never repo):
+.venv/bin/python tools/pc/ios_device_check.py run --simulator 68EFE570-533C-41F1-B0F1-B013FCAFF8FA \
+    --disc /path/to/your/MML.cue --out build/ios-check/sim
+# Physical device (after signing and importing your own disc once in the app):
+.venv/bin/python tools/pc/ios_device_check.py run --device <udid-or-name> \
+    --app "build/ios-device/signed/Mega Man Legends.app" --out build/ios-check/device
+# Evaluate a console log captured by hand (e.g. from Xcode/devicectl):
+.venv/bin/python tools/pc/ios_device_check.py analyze-log build/ios-check/device-manual.log --mode device
+```
+
+Scenarios are frame- and timeout-bounded (`--frames`, `--perf-frames`, `--timeout` default 120 s, max 300 s):
+`title` (video/GPU/scale/reason/title/frame-bound), `simulator-regression` (explicit R1 framebuffer-fetch
+fallback and greyed MetalFX), `newgame-ruin` (MML_TOUCH_INJECT START/Cross computed from the logged safe-area
+touch layout), `metal-r1` (Metal + FSR1 + fix-flicker log checks; visual parity remains manual), `perf`
+(`--perf-log build/perf.csv`, optional `--audio-wav build/audio.wav` and `--frame-dumps 60,120` PNGs; Simulator
+samples host RSS and copies CSV/WAV/PNGs into the report directory), and scripted Simulator import.
+Device `Documents/Mega Man Legends PC/build/` holds the perf CSV/WAV/PNGs (visible in Files; copy them to the Mac
+for the report). Simulator `--keep-disc` leaves the copied disc files in the container (otherwise they are removed
+after the run). Manual items stay `MANUAL` in `report.md`/`report.json`: Files picker/import taps, multi-touch
+and haptics, Bluetooth gamepad pairing, card save/continue across relaunch, suspend/resume and audio route/
+interruption, battery/thermal notes. The report exits non-zero only on an automated failure.
 
 ## Simulator smoke (headless and Metal window)
 
@@ -287,10 +416,11 @@ SIMCTL_CHILD_MML_TOUCH_INJECT='470:down:1:0.5373:0.0769;482:up:1;748:down:2:0.80
 ```
 
 The run logs `mask=0x0008` (START) / `mask=0x4000` (CROSS) and reaches `state ... pass=396 cd=9 ... stage=0
-window=0x00000014`, `state ... pass=404 cd=9 ... stage=0 window=0x00000013` and `stage visit pass=638 stage=0 win=19
-area=0 play=1` (New Game menu -> first ruin); an extended 2300-frame injected route (START/CROSS on the menu, d-pad up
-and up+right for movement, Cross taps for the tutorial) reached `stage visit pass=701 stage=0 win=19 area=1 play=1` with
-injected masks `0x0010`/`0x0030`/`0x4000`. The hook also works with a desktop dummy/real window (it forces the touch
+window=0x00000014`, `state ... pass=404 cd=9 ... stage=0 window=0x00000013` and `stage visit ... stage=0 win=19
+area=0` (New Game menu -> first-ruin window; a later `play=1` depends on timing/controllable player, and playable
+movement is a manual confirmation). An extended 2300-frame injected route (START/CROSS on the menu, d-pad up and
+up+right for movement, Cross taps for the tutorial) adds movement masks `0x0010`/`0x0030`/`0x4000`. The hook also
+works with a desktop dummy/real window (it forces the touch
 path on for desktop tests); the Simulator starts with a virtual `Gamepad` exposed by SDL/GCController, logged as
 `pc_game: ios input: gamepad connected "Gamepad" (open=1)`. A screenshot of the running title shows the native overlay
 inside the safe area with the d-pad, face diamond, L1/L2/R1/R2 and Select/Start.
@@ -365,8 +495,11 @@ bundle built before this change can be rebuilt with `tools/pc/ios_app.py`.
   `CMAKE_OSX_DEPLOYMENT_TARGET=16.0`.
 - `tools/pc/build_metal_shader.py`: `--sdk macosx|iphonesimulator|iphoneos` selects the metal compiler SDK and
   `-std=ios-metal2.3` with `-mios-simulator-version-min=16.0`/`-mios-version-min=16.0`.
-- `tools/pc/ios_app.py`: iOS bundle writer/validator (`Info.plist`, `PkgInfo`, arm64 Mach-O check, metallibs,
-  ad-hoc codesign when available, `--check`); `verify_bundle` requires both file-sharing keys.
+- `tools/pc/ios_app.py`: iOS bundle writer/validator (`Info.plist`, `PkgInfo`, arm64 Mach-O platform/min-OS
+  load-command check, original icon/launch PNGs + `Assets.xcassets`/`Assets.car`, all three metallibs, ad-hoc
+  codesign when available, `--check`); `verify_bundle` requires landscape-only/hidden-status-bar/file-sharing keys
+  and validates icons, launch image and metallibs. `tools/pc/ios_device.py` is the user-profile device signer/
+  packager/installer; `tools/pc/ios_device_check.py` is the checklist/bounded validation runner.
 - `src/pc/game/user_import.{c,h}`: pure-C import plan/path/state/copy/staging-swap/config logic with the relative
   `disc=import/current/...` config value; `tests/test_pc_ios.py` builds it with a synthetic disc-check double.
 - `src/pc/gpu/metal/ios_runtime.mm` + `src/pc/sdl/ios_runtime.h`: iOS-only AVAudioSession/container-home bridge
@@ -397,7 +530,9 @@ bundle built before this change can be rebuilt with `tools/pc/ios_app.py`.
 
 ## Verification and tests
 
-Targeted unit tests (no disc, no data; include `test_pc_ios.py` for the bundle writer/file-sharing keys, Metal
+Targeted unit tests (no disc, no data; include `test_pc_ios.py` for the bundle writer/icon+launch assets/Mach-O
+platform/minimum-OS/file-sharing keys and `test_pc_ios_device.py` + `test_pc_ios_check.py` for device
+packaging/signing commands, profile/entitlements/touch-layout/perf-log/checklist pure logic, Metal
 shader SDK flags, iOS shader compilation/runtime-fallback source sync and iOS ObjC++ compile checks, the iOS
 card-path rule, the pure-C lifecycle state machine and the pure-C import plan/path/state/config/copy/swap flow;
 `test_pc_cap_policy.py` for the mocked iPhone/iPad/old-GPU/low-memory/thermal/Simulator scale and MetalFX policies;
@@ -406,7 +541,8 @@ plus the desktop Metal/GPU/presenter/temporal suites):
 ```sh
 .venv/bin/python -m pytest -q \
   tests/test_pc_build_macos.py tests/test_configure_pc.py tests/test_pc_macos_app.py \
-  tests/test_pc_cap_policy.py tests/test_pc_ios.py tests/test_pc_metal_macos.py \
+  tests/test_pc_cap_policy.py tests/test_pc_ios.py tests/test_pc_ios_device.py \
+  tests/test_pc_ios_check.py tests/test_pc_metal_macos.py \
   tests/test_pc_gpu_metal.py tests/test_pc_presenter.py tests/test_pc_temporal.py
 ```
 
@@ -528,47 +664,64 @@ card bytes.
 
 ## Device validation checklist (issue #30)
 
-No physical iPhone/iPad is attached to the #28 host, so the following remain device-only validation rather than
-claimed results. Build/sign the `iphoneos` bundle with your own development team/provisioning profile (no certs or
-teams are committed), install it, import your own disc through onboarding/Files, and check:
+No physical iPhone/iPad, Apple signing identity/team or provisioning profile is attached to this host, so the
+signing/install path and every hardware-only row below remain **physical-device validation** (the issue stays
+open/blocked until they are run on a real iPhone/iPad). The host-side packaging, bundle validation, signed-command
+generation, Simulator title/New Game smoke, perf/memory harness and pure tests are implemented and verified; run
+the checklist runner on the device after installing your own signed build and importing your own disc through
+onboarding/Files, and record results in `build/ios-check/.../report.md`:
 
-1. **Startup/renderer:** log shows `video=uikit presenter=metal`, the device name/GPU family and
+1. **Signing/install:** `tools/pc/ios_device.py sign` with your development or distribution profile embeds
+   `embedded.mobileprovision`, signs and verifies the bundle; `devicectl install` succeeds on your registered
+   device (personal/free 7-day profile or paid development/ad-hoc/TestFlight). Confirm the app icon and launch
+   logo appear on the home screen and launch cleanly in landscape.
+2. **Startup/renderer:** log shows `video=uikit presenter=metal`, the device name/GPU family and
    `metal_fx_spatial`/`metal_fx_temporal` per device, and `pc_game: gpu_renderer=metal scale=... requested=...
    default=2 [cap=...] policy_max=4 policy=iOS iPhone conservative cap ...` (iPad default 3 / max 6; old GPU 3/4
    with an 8K texture cap). No `gpu_renderer=metal unavailable` fallback line; `fsr1` and `off` both present the
    title in landscape.
-2. **R1 parity and seams:** title, opening, menus and first-stage gameplay have no seams/regressions on tiled
+3. **R1 parity and seams:** title, opening, menus and first-stage gameplay have no seams/regressions on tiled
    rectangles, scaled VRAM edges, 24-bit display modes, semi-transparent sprites (ABR 0-3), mask bit set/check and
    dithered Gouraud fills; compare against `MML_IOS_GPU_RENDERER=soft` and record any device-only differences.
-3. **Upscalers:** FSR 1 over both the software picture and R1 (`MML_IOS_UPSCALER=fsr1`) shows no seams/artifacts;
+4. **Upscalers:** FSR 1 over both the software picture and R1 (`MML_IOS_UPSCALER=fsr1`) shows no seams/artifacts;
    `MML_IOS_UPSCALER=metalfx-spatial` and `metalfx-temporal` are either available and render correctly (including
    reactive-mask availability on iOS 17.4+, `temporal=1 reactive_mask=1`) or greyed cleanly with the logged OS/
    device reason; FSR 2.3/3.1 and DLSS remain greyed; unsupported selections never crash.
-4. **R2/P5:** precise vertices/jitter and flicker options (`MML_IOS_ARGS='--fix-flicker on|f1|f2'`) behave like
+5. **R2/P5:** precise vertices/jitter and flicker options (`MML_IOS_ARGS='--fix-flicker on|f1|f2'`) behave like
    desktop (depth/motion inputs, F1 near clipping, F2 depth-tested opaque 3D vs painter semi/2D), with option-off
    close to software output.
-5. **Memory/thermal/lifecycle:** Low Power Mode and sustained play reduce/keep the logged scale without OOM or
+6. **Memory/thermal/lifecycle:** Low Power Mode and sustained play reduce/keep the logged scale without OOM or
    jetsam; background/foreground, interruption and memory warnings preserve the renderer and resume cleanly;
    orientation changes/resizes rebuild drawables and attachments; FSR/MetalFX targets plus R1/R2 depth/aux fit
-   the logged budgets on the device's screen size/scale.
-6. **Simulator regression:** on Simulator, R1 still logs the explicit framebuffer-fetch fallback reason, runs the
+   the logged budgets on the device's screen size/scale. Record battery %, thermal state and memory/scale clamp
+   reasons after 15+ min at defaults (iPhone 2x max 4x / iPad 3x max 6x; policy caps are capped by working set/6-8
+   and 128-384 MiB, lowered by Low Power Mode/thermal pressure; see [Playing on iPhone and iPad](playing-iphone.md)).
+7. **Simulator regression:** on Simulator, R1 still logs the explicit framebuffer-fetch fallback reason, runs the
    software GPU through the Metal presenter to the title, and MetalFX Spatial/Temporal remain greyed with the
-   Simulator reason.
-7. **Touch controls and Bluetooth controllers (issue #29):** on device, verify the overlay layout clears the Dynamic
-   Island/notch and home indicator in both landscape orientations (and after a rotation), simultaneous left
-   d-pad/analog + face + shoulder multi-touch, deadzone/opacity/scale/layout/lefty/camera_drag/haptic `[touch]`
-   settings, camera drag and the three-finger Disc Image menu without stray button presses, light haptics on button
-   press, and no stuck inputs across background/resume and interruption. Pair MFi, Xbox and DualSense controllers
-   via Settings → Bluetooth; verify startup detection, hotplug, disconnect/reconnect, OR coexistence with the touch
-   overlay, custom `[gamepad]` bindings, and the `ios input: gamepad` log lines. This hardware validation remains for
-   #30.
+   Simulator reason; `ios_device_check.py run --simulator` reports PASS for title/New Game/first ruin/perf and the
+   scripted import when a local disc is supplied.
+8. **Disc import, saves, audio and touch/controllers:** fresh install shows onboarding and the Files picker
+   imports `.chd`/`.cue`+`.bin`/`.bin` with validation/progress/relative `disc=import/current/...`; the
+   three-finger menu replaces it; a bad file leaves config/current untouched. Card save/continue survives relaunch
+   (`Documents/Mega Man Legends PC/card1.mcd` + `.lock`). Background/resume, lock, audio route change and
+   interruption recover the session; no stuck inputs. On device verify the overlay clears the Dynamic
+   Island/notch and home indicator in both landscape orientations, simultaneous d-pad/analog + face + shoulder
+   multi-touch, `[touch]` scale/opacity/layout/deadzone/lefty/camera_drag/haptic settings, camera drag and the
+   three-finger menu without stray presses, light haptics, and no stuck inputs across background/resume. Pair MFi,
+   Xbox and DualSense controllers via Settings → Bluetooth; verify startup detection, hotplug, disconnect/
+   reconnect, OR coexistence with the touch overlay, custom `[gamepad]` bindings, and the `ios input: gamepad`
+   log lines.
 
 ## Known gaps / remaining for #28-#30
 
-- **Physical device run and signing:** the iphoneos slice compiles/links and ad-hoc signs a bundle, but has not
-  been installed/run on real hardware; a development team, provisioning profile and device signing are deferred,
-  and no certs/teams are committed. All device rows in the checklist above (R1/R2 framebuffer fetch, shared-storage
-  targets, Depth32Float, MetalFX Spatial/Temporal/reactive mask, real memory/thermal behavior) remain for #30.
+- **Physical device run (remaining for #30):** the iphoneos slice compiles/links, the signed-bundle workflow,
+  profile/entitlements embedding, IPA packaging, `devicectl` install/launch commands, icon/launch assets and the
+  validation/perf runner are implemented and tested without real secrets/hardware; no physical iPhone/iPad is
+  attached to this host, so real-device signing/install and every hardware row in the checklist above (R1/R2
+  framebuffer fetch, shared-storage targets, Depth32Float, MetalFX Spatial/Temporal/reactive mask, real
+  memory/thermal/battery behavior, audio route/interruption, multi-touch/haptics, Bluetooth controllers, card
+  save/continue across relaunch) remain unvalidated on hardware. Do not claim them until the checklist is run on a
+  device.
 - **R1 GPU renderer on Simulator:** blocked by the Simulator Metal backend rejecting framebuffer fetch
   (`[[color(0)]]` render-target reads) at pipeline creation. R1 performs mask-bit checks/sets, semi-transparency
   blending, dithering and 5-bit quantization as read-modify-write against the color attachment, so a clean
@@ -579,16 +732,18 @@ teams are committed), install it, import your own disc through onboarding/Files,
   it weakly and it is untested on device.
 - **iOS front end follow-ups:** first-run onboarding, Files document-picker import (`.chd`, `.cue`+`.bin`, single
   `.bin`), validation/rejection, config persistence, relaunch skip and the three-finger replace menu are implemented
-  and tested (#27), and config/cards/import live in the container sandbox. Remaining: app icon asset/launch
-  assets, a full in-game options/settings screen, folder-based picker browsing (the picker requires selecting a
-  `.cue` and its `.bin` together; a standalone `.bin` assumes one `MODE2/2352` track), and live reload/restart of
-  the running game after a replace (the new image is used on the next launch).
+  and tested (#27), and config/cards/import live in the container sandbox; the original app icon/launch assets are
+  generated and validated (#30). Remaining: a full in-game options/settings screen, folder-based picker browsing
+  (the picker requires selecting a `.cue` and its `.bin` together; a standalone `.bin` assumes one `MODE2/2352`
+  track), and live reload/restart of the running game after a replace (the new image is used on the next launch).
 - **Input and presentation on device:** the touch controls overlay, controller hotplug/priority/coexist and
   safe-area layout are implemented and tested in pure C/SDL dummy tests plus injected-touch Simulator smoke (issue
   #29). Real multi-touch, haptics, Bluetooth controller hardware, physical orientation/safe-area changes and device
-  performance remain for the physical-device issue (#30); there is no in-game options screen yet (`[touch]` keys are
+  performance remain for physical hardware (#30); there is no in-game options screen yet (`[touch]` keys are
   edited in `config.ini`). Runtime lifecycle, sandbox paths, AVAudioSession interruption/route hooks, card flushing
   and save persistence are implemented and covered by pure tests plus the simulator background/resume smoke (issue
   #26); real hardware interruption/route-change/memory-warning behavior and thermal/GPU validation remain for #30.
-- **Packaging:** asset catalog/icons, release signing, App Store/TestFlight packaging and notices are outside this
-  spike.
+- **Packaging:** original app icon/launch assets and `Assets.car` are generated and checked; device signing/TestFlight
+  uses the user's own profile/team via `tools/pc/ios_device.py` (no certs/profiles/teams committed). App Store
+  listing/privacy metadata/export compliance and release notices for an App Store submission are outside this repo's
+  scope (personal sideload/TestFlight distribution only).

@@ -189,8 +189,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-
 #ifdef PC_IOS
+#include <sys/stat.h>
 /* SDL3's iOS entry point: main() below becomes SDL_main() and the header provides the real main() that calls
  * SDL_RunApp()/UIApplicationMain (SDL3 README-ios.md). Only the iOS build defines PC_IOS. */
 #include <SDL3/SDL_main.h>
@@ -228,8 +228,32 @@ static char release_cue[PATH_MAX + 32], release_chd[PATH_MAX + 32];
 #define DEFAULT_CHD release_chd
 #define PLAYING_GUIDE "README-FIRST.txt beside pc_game"
 
-/* dev_root = the executable's folder (SDL_GetBasePath, '/' separators, no trailing one); 0, or -1 with `err` filled */
+/* dev_root = the executable's folder (SDL_GetBasePath, '/' separators, no trailing one); 0, or -1 with `err` filled.
+ * On iOS (issues #26, #30) the app bundle is read-only, so the confined developer-output root (--perf-log,
+ * --audio-wav, --dump-frame, --spu-snaps) is the writable player data folder in the sandbox
+ * ($HOME/Documents/Mega Man Legends PC) and its build/ directory is created here; outputs stay in Files and are
+ * removed with the app. Player discs/cards/settings do not use this root (they use config.ini/user paths). */
 static int dev_root_init(char *err, size_t err_size) {
+#ifdef PC_IOS
+    PcUserPaths paths;
+    char perr[256], outdir[PATH_MAX];
+    int n;
+    if (pc_user_paths_for(PC_USER_PLATFORM_IOS, &paths, perr, sizeof(perr)) != 0) {
+        snprintf(err, err_size, "%s", perr);
+        return -1;
+    }
+    n = snprintf(dev_root, sizeof(dev_root), "%s", paths.data);
+    if (n < 0 || (size_t)n >= sizeof(dev_root)) {
+        snprintf(err, err_size, "the iOS player data path is too long");
+        return -1;
+    }
+    n = snprintf(outdir, sizeof(outdir), "%s/build", dev_root);
+    if (n < 0 || (size_t)n >= sizeof(outdir)) {
+        snprintf(err, err_size, "the iOS output path is too long");
+        return -1;
+    }
+    (void)mkdir(outdir, 0755);     /* best effort; a requested output reports the confinement error itself */
+#else
     const char *base = SDL_GetBasePath();
     size_t n, k;
     if (base == NULL || (n = strlen(base)) == 0 || n >= sizeof(dev_root)) {
@@ -243,6 +267,7 @@ static int dev_root_init(char *err, size_t err_size) {
     while (n > 1 && dev_root[n - 1] == '/') {
         dev_root[--n] = 0;
     }
+#endif
     snprintf(release_cue, sizeof(release_cue), "%s/disks/us/MML.cue", dev_root);
     snprintf(release_chd, sizeof(release_chd), "%s/disks/us/MEGAMAN_LEGENDS.chd", dev_root);
     return 0;
