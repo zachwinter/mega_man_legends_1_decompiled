@@ -355,6 +355,8 @@ static UILabel *pc_label(NSString *text, UIFont *font, UIColor *color, NSTextAli
 }
 
 static UIButton *pc_button(NSString *title, BOOL filled) {
+    /* Return +1 ownership like pc_label: some buttons are kept in controller ivars and released in -dealloc
+     * (the stack view also retains them). [UIButton buttonWithType:] is autoreleased, so retain it before return. */
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration *config = filled ? [UIButtonConfiguration filledButtonConfiguration]
                                            : [UIButtonConfiguration plainButtonConfiguration];
@@ -362,7 +364,7 @@ static UIButton *pc_button(NSString *title, BOOL filled) {
     config.cornerStyle = UIButtonConfigurationCornerStyleMedium;
     button.configuration = config;
     button.translatesAutoresizingMaskIntoConstraints = NO;
-    return button;
+    return [button retain];
 }
 
 static void pc_set_button_title(UIButton *button, NSString *title) {
