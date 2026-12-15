@@ -29,6 +29,10 @@
 #include "ps1ptr.h"
 #include "wav_out.h"
 
+#ifdef PC_IOS
+#include "ios_runtime.h"
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -125,6 +129,10 @@ PcWavOut *pc_audio_wav(const PcAudioOut *out);
  * included. Deterministic: no clock, no SDL. drain on it returns 0, pull on any other output 0. set_watermark replaces its
  * watermark (DRC_LOW) so the test can reach the underrun path, which the watermark otherwise rules out. */
 void pc_audio_test_pause(PcAudioOut *out, int paused);
+/* Lifecycle suspension (iOS background/interruption, issue #26): pauses the device stream, drops queued ring/stream
+ * data and resets the rate control; resuming clears stale data and unpauses the stream. Safe on the null/test
+ * outputs too (the ring is cleared); idempotent. */
+void pc_audio_set_suspended(PcAudioOut *out, int suspended);
 PcAudioOut *pc_audio_test_open_ring(void);
 u32 pc_audio_test_drain(PcAudioOut *out, s16 *lr, u32 max);
 PcAudioOut *pc_audio_test_open_drc(u32 target_frames);

@@ -2,7 +2,9 @@
 tools/pc/build_metal_shader.py. Synthetic Mach-O headers only (never game code or data); no simulator, Xcode project or
 code signing is needed by these unit tests."""
 import plistlib
+import shutil
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -51,6 +53,7 @@ def test_ios_info_plist_has_landscape_iphone_ipad_and_sdl_scene_delegate():
     assert sim["UIApplicationSupportsIndirectInputEvents"] is True
     assert sim["CADisableMinimumFrameDurationOnPhone"] is True
     assert sim["UIFileSharingEnabled"] is True and sim["LSSupportsOpeningDocumentsInPlace"] is True
+    assert "UIBackgroundModes" not in sim            # game suspends in background; no background audio mode
     device = ios_app.make_info_plist(APP_NAME, APP_ID, "1.0", "16.0", "device")
     assert device["CFBundleSupportedPlatforms"] == ["iPhoneOS"]
     assert device["DTPlatformName"] == "iphoneos"
@@ -155,3 +158,148 @@ def test_metal_shader_ios_sdk_flags_and_tool_lookup(tmp_path, monkeypatch):
     monkeypatch.setattr(build_metal_shader.subprocess, "run", fake_run)
     assert build_metal_shader.find_tool("metal", "iphoneos") == ["/usr/bin/xcrun", "-sdk", "iphoneos", "metal"]
     assert calls[0] == ["/usr/bin/xcrun", "-sdk", "iphoneos", "--find", "metal"]
+
+
+CARD_PATH_PROBE = r'''
+#include "card_path.h"
+#include <stdio.h>
+#include <string.h>
+int main(void) {
+    char out[256], err[512];
+    int rc;
+    err[0] = 0;
+    rc = pc_card_default_path(1, "/var/mobile/Containers/Data/Application/ABC", "/outside/xdg", out, sizeof(out), err, sizeof(err));
+    printf("ios rc=%d out=%s err=%s\n", rc, out, err);
+    err[0] = 0;
+    rc = pc_card_default_path(0, "/home/u", "/xdg/data", out, sizeof(out), err, sizeof(err));
+    printf("xdg rc=%d out=%s err=%s\n", rc, out, err);
+    err[0] = 0;
+    rc = pc_card_default_path(0, "/home/u", "relative", out, sizeof(out), err, sizeof(err));
+    printf("home rc=%d out=%s err=%s\n", rc, out, err);
+    err[0] = 0;
+    rc = pc_card_default_path(1, "relative", NULL, out, sizeof(out), err, sizeof(err));
+    printf("bad rc=%d out=%s err=%s\n", rc, out, err);
+    err[0] = 0;
+    rc = pc_card_default_path(1, "/var/mobile/Containers/Data/Application/ABC", NULL, out, 20, err, sizeof(err));
+    printf("long rc=%d out=%s err=%s\n", rc, out, err);
+    return 0;
+}
+'''
+
+
+def test_ios_card_default_path_uses_container_documents_and_desktop_rules_stay(tmp_path):
+    """Default card path: iOS Documents/<app> PC/card1.mcd ignoring XDG; desktop XDG/HOME unchanged."""
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        pytest.skip("no C compiler")
+    src = tmp_path / "card_path_probe.c"
+    src.write_text(CARD_PATH_PROBE)
+    exe = tmp_path / "card_path_probe"
+    r = subprocess.run([cc, "-std=c17", "-Wall", "-Wextra", "-Werror", f"-I{ROOT / 'src/pc/card'}",
+                        str(src), str(ROOT / "src/pc/card/card_path.c"), "-o", str(exe)],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    lines = dict((line.split()[0], line) for line in p.stdout.splitlines())
+    assert "ios rc=0 out=/var/mobile/Containers/Data/Application/ABC/Documents/Mega Man Legends PC/card1.mcd" in lines["ios"]
+    assert "xdg rc=0 out=/xdg/data/mml-port/cards/card1.mcd" in lines["xdg"]
+    assert "home rc=0 out=/home/u/.local/share/mml-port/cards/card1.mcd" in lines["home"]
+    assert "bad rc=-1" in lines["bad"] and "app container" in lines["bad"] and "--card1" in lines["bad"]
+    assert "long rc=-1" in lines["long"] and "too long" in lines["long"]
+
+
+LIFECYCLE_PROBE = r'''
+#include "app_lifecycle.h"
+#include <stdio.h>
+#include <string.h>
+
+static int checks, failed;
+#define CHECK(c) do { checks++; if (!(c)) { failed++; fprintf(stderr, "lifecycle_probe: FAILED: %s (line %d)\n", #c, __LINE__); } } while (0)
+
+static int waits;
+static void wait_cb(void *user) {
+    (void)user;
+    waits++;
+    if (waits == 2) {
+        (void)pc_lifecycle_event(PC_APP_EVENT_DID_BECOME_ACTIVE, 0);
+    }
+}
+
+int main(void) {
+    uint32_t a;
+
+    pc_lifecycle_reset();
+    CHECK(!pc_lifecycle_paused());
+    CHECK(strcmp(pc_lifecycle_state_name(), "active") == 0);
+    a = pc_lifecycle_event(PC_APP_EVENT_WILL_RESIGN_ACTIVE, 0);
+    CHECK((a & PC_LIFECYCLE_ACTION_PAUSE) && (a & PC_LIFECYCLE_ACTION_FLUSH));
+    CHECK(pc_lifecycle_paused() && strcmp(pc_lifecycle_state_name(), "inactive") == 0);
+    CHECK(pc_lifecycle_event(PC_APP_EVENT_WILL_RESIGN_ACTIVE, 0) == 0);
+    CHECK(pc_lifecycle_event(PC_APP_EVENT_DID_ENTER_BACKGROUND, 0) == 0);
+    CHECK(strcmp(pc_lifecycle_state_name(), "background") == 0);
+    a = pc_lifecycle_event(PC_APP_EVENT_LOW_MEMORY, 0);
+    CHECK(a == PC_LIFECYCLE_ACTION_LOW_MEMORY && pc_lifecycle_low_memory_count() == 1);
+    CHECK(pc_lifecycle_event(PC_APP_EVENT_WILL_ENTER_FOREGROUND, 0) == 0);
+    CHECK(pc_lifecycle_paused() && strcmp(pc_lifecycle_state_name(), "foreground") == 0);
+    a = pc_lifecycle_event(PC_APP_EVENT_DID_BECOME_ACTIVE, 0);
+    CHECK(a == PC_LIFECYCLE_ACTION_RESUME && !pc_lifecycle_paused());
+    CHECK(pc_lifecycle_event(PC_APP_EVENT_DID_BECOME_ACTIVE, 0) == 0);
+
+    pc_lifecycle_reset();
+    a = pc_lifecycle_event(PC_APP_EVENT_AUDIO_INTERRUPT_BEGAN, 0);
+    CHECK(a == (PC_LIFECYCLE_ACTION_PAUSE | PC_LIFECYCLE_ACTION_AUDIO_INTERRUPT_BEGIN));
+    CHECK(pc_lifecycle_paused() && strcmp(pc_lifecycle_state_name(), "active") == 0);
+    a = pc_lifecycle_event(PC_APP_EVENT_AUDIO_INTERRUPT_BEGAN, 0);
+    CHECK(a == PC_LIFECYCLE_ACTION_AUDIO_INTERRUPT_BEGIN);
+    a = pc_lifecycle_event(PC_APP_EVENT_AUDIO_INTERRUPT_ENDED, 1);
+    CHECK(a == (PC_LIFECYCLE_ACTION_RESUME | PC_LIFECYCLE_ACTION_AUDIO_INTERRUPT_END));
+    CHECK(!pc_lifecycle_paused() && pc_lifecycle_last_audio_should_resume() == 1);
+    CHECK(pc_lifecycle_event(PC_APP_EVENT_AUDIO_INTERRUPT_ENDED, 1) == 0);
+
+    pc_lifecycle_reset();
+    a = pc_lifecycle_event(PC_APP_EVENT_DID_ENTER_BACKGROUND, 0);
+    CHECK(a == (PC_LIFECYCLE_ACTION_PAUSE | PC_LIFECYCLE_ACTION_FLUSH));
+    CHECK(pc_lifecycle_event(PC_APP_EVENT_AUDIO_INTERRUPT_BEGAN, 0) == PC_LIFECYCLE_ACTION_AUDIO_INTERRUPT_BEGIN);
+    CHECK(pc_lifecycle_event(PC_APP_EVENT_AUDIO_INTERRUPT_ENDED, 0) == PC_LIFECYCLE_ACTION_AUDIO_INTERRUPT_END);
+    CHECK(pc_lifecycle_paused() && pc_lifecycle_last_audio_should_resume() == 0);
+    a = pc_lifecycle_event(PC_APP_EVENT_DID_BECOME_ACTIVE, 0);
+    CHECK(a == PC_LIFECYCLE_ACTION_RESUME && !pc_lifecycle_paused());
+
+    pc_lifecycle_reset();
+    CHECK(pc_lifecycle_event(PC_APP_EVENT_AUDIO_ROUTE_CHANGED, 2) == PC_LIFECYCLE_ACTION_AUDIO_ROUTE_CHANGED);
+    CHECK(pc_lifecycle_event(PC_APP_EVENT_AUDIO_MEDIA_RESET, 0) == PC_LIFECYCLE_ACTION_AUDIO_MEDIA_RESET);
+    a = pc_lifecycle_event(PC_APP_EVENT_TERMINATING, 0);
+    CHECK(a == (PC_LIFECYCLE_ACTION_PAUSE | PC_LIFECYCLE_ACTION_FLUSH | PC_LIFECYCLE_ACTION_TERMINATE));
+    CHECK(pc_lifecycle_paused() && strcmp(pc_lifecycle_state_name(), "terminated") == 0);
+    CHECK(pc_lifecycle_event(PC_APP_EVENT_TERMINATING, 0) == 0);
+
+    pc_lifecycle_reset();
+    (void)pc_lifecycle_event(PC_APP_EVENT_WILL_RESIGN_ACTIVE, 0);
+    waits = 0;
+    pc_lifecycle_set_wait_callback(wait_cb, NULL);
+    pc_lifecycle_wait_if_paused();
+    CHECK(waits == 2 && !pc_lifecycle_paused());
+    pc_lifecycle_clear_wait_callback();
+
+    if (failed) { printf("lifecycle_probe: FAIL (%d of %d)\n", failed, checks); return 1; }
+    printf("lifecycle_probe: PASS (%d checks)\n", checks);
+    return 0;
+}
+'''
+
+
+def test_app_lifecycle_state_machine_and_wait_callback(tmp_path):
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        pytest.skip("no C compiler")
+    src = tmp_path / "lifecycle_probe.c"
+    src.write_text(LIFECYCLE_PROBE)
+    exe = tmp_path / "lifecycle_probe"
+    r = subprocess.run([cc, "-std=c17", "-Wall", "-Wextra", "-Werror", f"-I{ROOT / 'src/pc/runtime'}",
+                        str(src), str(ROOT / "src/pc/runtime/app_lifecycle.c"), "-o", str(exe)],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "lifecycle_probe: PASS" in p.stdout

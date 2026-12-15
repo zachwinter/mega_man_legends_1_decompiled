@@ -12,6 +12,9 @@
 #else
 #include <unistd.h>
 #endif
+#ifdef PC_IOS
+#include "ios_runtime.h"
+#endif
 
 /* PC_APP_NAME without SDL: app_identity.h's pixel-only mode declares no SDL types. */
 #define PC_APP_ICON_PIXELS_ONLY
@@ -36,11 +39,25 @@ static int absolute(const char path[]) {
 }
 
 static PcUserPlatform native_platform(void) {
-#if defined(__APPLE__) && !defined(_WIN32)
+#if defined(PC_IOS)
+    return PC_USER_PLATFORM_IOS;
+#elif defined(__APPLE__) && !defined(_WIN32)
     return PC_USER_PLATFORM_MACOS;
 #else
     return PC_USER_PLATFORM_XDG;
 #endif
+}
+
+static const char *home_dir(void) {
+    const char *home = getenv("HOME");
+#if defined(PC_IOS)
+    static char fallback[PC_USER_PATH_MAX];
+
+    if (!absolute(home) && pc_ios_runtime_home(fallback, sizeof(fallback)) == 0 && absolute(fallback)) {
+        return fallback;
+    }
+#endif
+    return home;
 }
 
 static int path_for(PcUserPlatform platform, const char *variable, const char *fallback, const char *suffix,
@@ -48,17 +65,25 @@ static int path_for(PcUserPlatform platform, const char *variable, const char *f
     const char *base = getenv(variable);
     int n;
 
-    /* An absolute XDG root is an explicit override on every platform, including macOS. */
-    if (absolute(base)) {
-        n = snprintf(out, size, "%s/mml-pc%s", base, suffix);
+    if (platform == PC_USER_PLATFORM_IOS) {
+        /* The iOS sandbox: only the app container's HOME matters; XDG_* environment variables cannot point
+         * outside it. Config and cards live in the file-sharing Documents folder. */
+        base = home_dir();
+        if (!absolute(base)) {
+            return -1;
+        }
+        n = snprintf(out, size, "%s/Documents/%s%s", base, PC_USER_MACOS_DIR, suffix);
+    } else if (absolute(getenv(variable))) {
+        /* An absolute XDG root is an explicit override on every desktop platform, including macOS. */
+        n = snprintf(out, size, "%s/mml-pc%s", getenv(variable), suffix);
     } else if (platform == PC_USER_PLATFORM_MACOS) {
-        base = getenv("HOME");
+        base = home_dir();
         if (!absolute(base)) {
             return -1;
         }
         n = snprintf(out, size, "%s/Library/Application Support/%s%s", base, PC_USER_MACOS_DIR, suffix);
     } else {
-        base = getenv("HOME");
+        base = home_dir();
         if (!absolute(base)) {
 #ifdef _WIN32
             char roaming[PC_USER_PATH_MAX];
@@ -78,9 +103,15 @@ int pc_user_paths_for(PcUserPlatform platform, PcUserPaths *paths, char *err, si
     if (platform == PC_USER_PLATFORM_NATIVE) {
         platform = native_platform();
     }
+    paths->documents[0] = 0;
+    paths->app_support[0] = 0;
     if (path_for(platform, "XDG_CONFIG_HOME", ".config", "/config.ini", paths->config, sizeof(paths->config)) != 0 ||
         path_for(platform, "XDG_DATA_HOME", ".local/share", "", paths->data, sizeof(paths->data)) != 0) {
-        if (platform == PC_USER_PLATFORM_MACOS) {
+        if (platform == PC_USER_PLATFORM_IOS) {
+            snprintf(err, size,
+                     "iOS player paths need absolute HOME (inside the app container, for Documents/%s) and paths shorter than %d bytes",
+                     PC_USER_MACOS_DIR, PC_USER_PATH_MAX);
+        } else if (platform == PC_USER_PLATFORM_MACOS) {
             snprintf(err, size,
                      "player paths need absolute HOME (for ~/Library/Application Support/%s) or absolute "
                      "XDG_CONFIG_HOME/XDG_DATA_HOME, and paths shorter than %d bytes",
@@ -91,6 +122,17 @@ int pc_user_paths_for(PcUserPlatform platform, PcUserPaths *paths, char *err, si
                      PC_USER_PATH_MAX);
         }
         return -1;
+    }
+    if (platform == PC_USER_PLATFORM_IOS) {
+        const char *home = home_dir();
+        int n1 = snprintf(paths->documents, sizeof(paths->documents), "%s/Documents", home);
+        int n2 = snprintf(paths->app_support, sizeof(paths->app_support), "%s/Library/Application Support/%s", home,
+                          PC_USER_MACOS_DIR);
+
+        if (n1 < 0 || (size_t)n1 >= sizeof(paths->documents) || n2 < 0 || (size_t)n2 >= sizeof(paths->app_support)) {
+            snprintf(err, size, "the iOS player path is too long");
+            return -1;
+        }
     }
     if (snprintf(paths->card1, sizeof(paths->card1), "%s/card1.mcd", paths->data) >= (int)sizeof(paths->card1) ||
         snprintf(paths->card2, sizeof(paths->card2), "%s/card2.mcd", paths->data) >= (int)sizeof(paths->card2)) {

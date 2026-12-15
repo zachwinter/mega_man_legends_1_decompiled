@@ -3,6 +3,8 @@
 
 #include "cd_drive.h"
 #include "clock.h"
+#include "app_lifecycle.h"
+#include "card_host.h"
 #include "display.h"
 #include "framedump.h"
 #include "gpucap.h"
@@ -18,6 +20,9 @@
 #ifdef __APPLE__
 #include "../gpu/metal/metal_gpu.h"
 #include "../gpu/metal/metal_presenter.h"
+#endif
+#ifdef PC_IOS
+#include "ios_runtime.h"
 #endif
 
 #include <stdio.h>
@@ -43,6 +48,7 @@ struct PcFrontend {
     u32 perf_rows;
     PcAudioOut *audio;
     uint64_t last_present, last_cpu;
+    int lifecycle_paused;
 };
 
 static PcFrontend *active;
@@ -341,6 +347,10 @@ static void start_loading_text(void) {
 }
 
 static void shutdown_video(void) {
+#ifdef PC_IOS
+    pc_lifecycle_clear_wait_callback();
+    pc_ios_audio_session_set_handler(NULL, NULL);
+#endif
     if (active != NULL && active->perf != NULL) {
         int failed = fclose(active->perf) != 0;
         active->perf = NULL;
@@ -371,6 +381,127 @@ void pc_frontend_audio(PcFrontend *f, PcAudioOut *audio) {
         f->audio = audio;
     }
 }
+
+/* iOS lifecycle (issue #26): pause/resume the presenter and audio stream, flush memory cards and changed config,
+ * free rebuildable caches on memory warnings. Desktop platforms never receive these events. */
+#ifdef PC_IOS
+static void lifecycle_flush(PcFrontend *f) {
+    char err[256];
+
+    pc_cardhost_flush();
+    if (f != NULL && f->o.config_path != NULL && f->o.config_path[0] != 0 && f->o.player_config != NULL &&
+        pc_user_config_save(f->o.config_path, f->o.player_config, err, sizeof(err)) != 0) {
+        fprintf(stderr, "pc_game: lifecycle: cannot save config %s: %s\n", f->o.config_path, err);
+    }
+}
+
+static void lifecycle_pause_outputs(PcFrontend *f) {
+    if (f == NULL || f->lifecycle_paused) {
+        return;
+    }
+    f->lifecycle_paused = 1;
+    if (f->video != NULL) {
+        pc_video_lifecycle_pause(f->video);
+    }
+    pc_audio_set_suspended(f->audio, 1);
+    pc_ios_audio_session_set_active(0);
+}
+
+static void lifecycle_resume_outputs(PcFrontend *f) {
+    if (f == NULL || !f->lifecycle_paused) {
+        return;
+    }
+    f->lifecycle_paused = 0;
+    pc_ios_audio_session_set_active(1);
+    if (f->video != NULL) {
+        pc_video_lifecycle_resume(f->video);
+    }
+    pc_audio_set_suspended(f->audio, 0);
+}
+
+static void lifecycle_low_memory(PcFrontend *f) {
+    if (f != NULL && f->video != NULL) {
+        pc_video_lifecycle_low_memory(f->video);
+    }
+}
+
+static const char *lifecycle_event_name(PcAppEvent event) {
+    switch (event) {
+    case PC_APP_EVENT_WILL_RESIGN_ACTIVE: return "will_resign_active";
+    case PC_APP_EVENT_DID_ENTER_BACKGROUND: return "did_enter_background";
+    case PC_APP_EVENT_WILL_ENTER_FOREGROUND: return "will_enter_foreground";
+    case PC_APP_EVENT_DID_BECOME_ACTIVE: return "did_become_active";
+    case PC_APP_EVENT_LOW_MEMORY: return "low_memory";
+    case PC_APP_EVENT_AUDIO_INTERRUPT_BEGAN: return "audio_interrupt_began";
+    case PC_APP_EVENT_AUDIO_INTERRUPT_ENDED: return "audio_interrupt_ended";
+    case PC_APP_EVENT_AUDIO_ROUTE_CHANGED: return "audio_route_changed";
+    case PC_APP_EVENT_AUDIO_MEDIA_RESET: return "audio_media_reset";
+    case PC_APP_EVENT_TERMINATING: return "terminating";
+    default: return "unknown";
+    }
+}
+
+static void lifecycle_apply(PcFrontend *f, PcAppEvent event, int detail, uint32_t actions) {
+    if (actions & PC_LIFECYCLE_ACTION_PAUSE) {
+        lifecycle_pause_outputs(f);
+    }
+    if (actions & PC_LIFECYCLE_ACTION_FLUSH) {
+        lifecycle_flush(f);
+    }
+    if (actions & PC_LIFECYCLE_ACTION_LOW_MEMORY) {
+        lifecycle_low_memory(f);
+    }
+    if ((actions & PC_LIFECYCLE_ACTION_AUDIO_ROUTE_CHANGED) && !pc_lifecycle_paused()) {
+        pc_ios_audio_session_set_active(1);
+    }
+    if ((actions & PC_LIFECYCLE_ACTION_AUDIO_MEDIA_RESET) && !pc_lifecycle_paused()) {
+        pc_ios_audio_session_reconfigure();
+        pc_audio_set_suspended(f != NULL ? f->audio : NULL, 1);
+        pc_audio_set_suspended(f != NULL ? f->audio : NULL, 0);
+    }
+    if (actions & PC_LIFECYCLE_ACTION_RESUME) {
+        lifecycle_resume_outputs(f);
+    }
+    fprintf(stderr, "pc_game: ios lifecycle: %s detail=%d actions=0x%x state=%s paused=%d%s\n",
+            lifecycle_event_name(event), detail, (unsigned)actions, pc_lifecycle_state_name(), pc_lifecycle_paused(),
+            (actions & PC_LIFECYCLE_ACTION_LOW_MEMORY) ? " (low-memory caches freed)" : "");
+}
+
+static void frontend_lifecycle_event(int app_event, void *user) {
+    PcFrontend *f = user;
+    PcAppEvent event = (PcAppEvent)app_event;
+    uint32_t actions = pc_lifecycle_event(event, 0);
+
+    lifecycle_apply(f, event, 0, actions);
+}
+
+static void frontend_ios_audio_event(PcIosAudioEvent event, int detail, void *user) {
+    PcFrontend *f = user;
+    PcAppEvent app_event;
+    uint32_t actions;
+
+    switch (event) {
+    case PC_IOS_AUDIO_EVENT_INTERRUPTION_BEGAN: app_event = PC_APP_EVENT_AUDIO_INTERRUPT_BEGAN; break;
+    case PC_IOS_AUDIO_EVENT_INTERRUPTION_ENDED: app_event = PC_APP_EVENT_AUDIO_INTERRUPT_ENDED; break;
+    case PC_IOS_AUDIO_EVENT_ROUTE_CHANGED: app_event = PC_APP_EVENT_AUDIO_ROUTE_CHANGED; break;
+    case PC_IOS_AUDIO_EVENT_MEDIA_SERVICES_RESET: app_event = PC_APP_EVENT_AUDIO_MEDIA_RESET; break;
+    default: return;
+    }
+    actions = pc_lifecycle_event(app_event, detail);
+    lifecycle_apply(f, app_event, detail, actions);
+}
+
+static void frontend_lifecycle_wait(void *user) {
+    PcFrontend *f = user;
+
+    if (f != NULL && f->video != NULL) {
+        (void)pc_video_pause_wait(f->video);
+    } else {
+        struct timespec ts = {0, 16 * 1000 * 1000};
+        nanosleep(&ts, NULL);
+    }
+}
+#endif
 
 /* CPU between observers includes game logic, software GPU and sound mixing; SDL's presentation and sleep are separate. */
 static void perf_row(PcFrontend *f, u32 vblank, uint64_t cpu, uint64_t draw_begin) {
@@ -584,6 +715,9 @@ static void on_vblank(u32 vblank) {
             fflush(stdout);
             /* atexit closes audio before video: SDL_Quit would destroy its live stream here. */
             exit(0);
+        }
+        if (pc_lifecycle_paused()) {
+            return;             /* backgrounded/interrupted: do not draw or present */
         }
         u32 w = area.w, h = area.h;
 
@@ -856,6 +990,14 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
     }
     active = f;
     atexit(shutdown_video);
+#ifdef PC_IOS
+    pc_lifecycle_reset();
+    if (f->video != NULL) {
+        pc_video_set_lifecycle_callback(f->video, frontend_lifecycle_event, f);
+        pc_lifecycle_set_wait_callback(frontend_lifecycle_wait, f);
+    }
+    pc_ios_audio_session_set_handler(frontend_ios_audio_event, f);
+#endif
     pc_clock_set_vblank_observer(on_vblank);
     pc_hooks_set_pass_observer(on_pass);
     return f;

@@ -61,6 +61,7 @@ typedef struct {
     int exit_after_dumps;                   /* --exit-after-dumps */
     int scale;                              /* 0 = the default, 2 */
     const PcUserConfig *player_config;       /* display settings for a player window */
+    const char *config_path;                 /* player config.ini, flushed on iOS lifecycle background/termination */
     int ndumps;
     unsigned dump_vblank[PC_FRONTEND_MAX_DUMPS];        /* --dump-frame; unused for a moment */
     unsigned char dump_is_moment[PC_FRONTEND_MAX_DUMPS];

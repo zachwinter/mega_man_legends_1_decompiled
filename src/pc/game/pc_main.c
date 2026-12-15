@@ -194,6 +194,7 @@
 /* SDL3's iOS entry point: main() below becomes SDL_main() and the header provides the real main() that calls
  * SDL_RunApp()/UIApplicationMain (SDL3 README-ios.md). Only the iOS build defines PC_IOS. */
 #include <SDL3/SDL_main.h>
+#include "../sdl/ios_runtime.h"
 #endif
 
 #define EXE_NAME "ROCK_NEO.EXE"
@@ -837,15 +838,26 @@ static char **ios_build_argv(int *argc_out) {
         if (disc != NULL && disc[0] != 0) {
             /* explicit path */
         } else if ((disc = getenv("MML_IOS_CUE")) == NULL || disc[0] == 0) {
-            const char *home = getenv("HOME");
+            PcUserPaths paths;
+            char perr[256];
             disc = NULL;
-            if (home != NULL && home[0] != 0) {
-                snprintf(doc_cue, sizeof(doc_cue), "%s/Documents/MML.cue", home);
-                snprintf(doc_chd, sizeof(doc_chd), "%s/Documents/MML.chd", home);
-                if (access(doc_cue, R_OK) == 0) {
-                    disc = doc_cue;
-                } else if (access(doc_chd, R_OK) == 0) {
-                    disc = doc_chd;
+            /* The app container's Documents (legacy spike location first, then the app's Documents folder) and its
+             * Application Support cache/metadata folder; XDG and host paths are never consulted on iOS. */
+            if (pc_user_paths_for(PC_USER_PLATFORM_IOS, &paths, perr, sizeof(perr)) == 0) {
+                const char *dirs[3];
+                int d;
+
+                dirs[0] = paths.documents;
+                dirs[1] = paths.data;
+                dirs[2] = paths.app_support;
+                for (d = 0; d < 3 && disc == NULL; d++) {
+                    snprintf(doc_cue, sizeof(doc_cue), "%s/MML.cue", dirs[d]);
+                    snprintf(doc_chd, sizeof(doc_chd), "%s/MML.chd", dirs[d]);
+                    if (access(doc_cue, R_OK) == 0) {
+                        disc = doc_cue;
+                    } else if (access(doc_chd, R_OK) == 0) {
+                        disc = doc_chd;
+                    }
                 }
             }
         }
@@ -890,7 +902,10 @@ int main(int argc, char **argv) {
 #ifdef PC_IOS
     {
         int ios_argc = 0;
-        char **ios_argv = ios_build_argv(&ios_argc);
+        char **ios_argv;
+
+        (void)pc_ios_runtime_init();
+        ios_argv = ios_build_argv(&ios_argc);
         if (ios_argc > 0) {
             argc = ios_argc;
             argv = ios_argv;
@@ -1455,6 +1470,10 @@ int main(int argc, char **argv) {
             pc_user_config_load(user_paths.config, &user_config, create_config, err, sizeof(err)) != 0) {
             return setup_error("player settings", err);
         }
+#ifdef PC_IOS
+        fprintf(stderr, "pc_game: ios sandbox: config=%s data=%s card1=%s documents=%s app_support=%s\n", user_paths.config,
+                user_paths.data, user_paths.card1, user_paths.documents, user_paths.app_support);
+#endif
 #ifdef _WIN32
         printf("pc_game: player config: %s\n", user_paths.config);
         if (!disc_option && (access(DEFAULT_CUE, R_OK) == 0 || access(DEFAULT_CHD, R_OK) == 0)) {
@@ -1486,6 +1505,7 @@ int main(int argc, char **argv) {
         }
 #endif
         fe_opts.window = !headless;
+        fe_opts.config_path = user_paths.config;
         if (!headless) {
             fe_opts.player_config = &user_config;
             if (fe_opts.scale == 0) fe_opts.scale = user_config.scale;

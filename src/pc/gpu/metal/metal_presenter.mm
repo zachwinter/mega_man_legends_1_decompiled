@@ -508,6 +508,7 @@ struct PcMetalPresenter {
     int temporal_fallback_logged;
     uint64_t temporal_last_serial;
     u32 temporal_last_draw_w, temporal_last_draw_h, temporal_last_out_w, temporal_last_out_h;
+    int suspended;              /* lifecycle inactive: release pending drawable, skip encoding until resumed */
 };
 
 struct PcMetalRect {
@@ -1551,6 +1552,9 @@ int pc_metal_presenter_render(PcMetalPresenter *p, const u8 *rgb, u32 w, u32 h, 
         set_err(err, err_size, "no Metal presenter");
         return -1;
     }
+    if (p->suspended) {
+        return 0;   /* lifecycle inactive: nothing is drawn or presented until resumed */
+    }
     if (rgb == NULL || w == 0 || h == 0) {
         set_err(err, err_size, "an empty picture");
         return -1;
@@ -1657,6 +1661,9 @@ int pc_metal_presenter_render_gpu_ex(PcMetalPresenter *p, void *color_texture, v
     if (p == NULL) {
         set_err(err, err_size, "no Metal presenter");
         return -1;
+    }
+    if (p->suspended) {
+        return 0;   /* lifecycle inactive: no drawable acquisition while backgrounded */
     }
     if (color_texture == NULL || raw_texture == NULL || area == NULL || area->w == 0 || area->h == 0) {
         set_err(err, err_size, "an empty GPU display area");
@@ -1912,12 +1919,59 @@ int pc_metal_presenter_temporal_reactive_mask(const PcMetalPresenter *p) {
     return p != NULL ? p->temporal_reactive_mask : 0;
 }
 
+void pc_metal_presenter_set_suspended(PcMetalPresenter *p, int suspended) {
+    if (p == NULL) return;
+    @autoreleasepool {
+        if (suspended) {
+            p->suspended = 1;
+            /* Drop any encoded-but-unpresented frame and its drawable: a backgrounded app must not hold or
+             * later present a stale CAMetalDrawable. */
+            if (p->pending_drawable != nil) {
+                [p->pending_drawable release];
+                p->pending_drawable = nil;
+            }
+            if (p->pending != nil) {
+                [p->pending release];
+                p->pending = nil;
+            }
+            p->temporal_pending_reset = 1;
+            p->temporal_last_serial = 0;
+        } else {
+            p->suspended = 0;
+            if (p->pending_drawable != nil) {
+                [p->pending_drawable release];
+                p->pending_drawable = nil;
+            }
+            if (p->pending != nil) {
+                [p->pending release];
+                p->pending = nil;
+            }
+            /* Re-read the drawable size after the foreground transition; nextDrawable is acquired fresh on the
+             * next render (it returns nil harmlessly while there is no drawable). */
+            sync_drawable_size(p);
+            p->temporal_pending_reset = 1;
+            p->temporal_last_serial = 0;
+        }
+    }
+}
+
+void pc_metal_presenter_low_memory(PcMetalPresenter *p) {
+    if (p == NULL) return;
+    /* The upload scratch buffer is reallocated on the next software-path render; the textures are live state. */
+    free(p->rgba);
+    p->rgba = NULL;
+    p->rgba_size = 0;
+}
+
 int pc_metal_presenter_present(PcMetalPresenter *p, char *err, size_t err_size) {
     int failed = 0;
 
     if (p == NULL) {
         set_err(err, err_size, "no Metal presenter");
         return -1;
+    }
+    if (p->suspended) {
+        return 0;
     }
     if (p->pending == nil) return 0;
     @autoreleasepool {

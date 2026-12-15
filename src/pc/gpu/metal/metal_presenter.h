@@ -80,6 +80,11 @@ void pc_metal_presenter_temporal_jitter_ps1(const PcMetalPresenter *p, const PcD
                                             double jy, double *ps1_x, double *ps1_y);
 /* P6 diagnostics: whether the created temporal scaler could enable the reactive mask (macOS 14.4+). */
 int pc_metal_presenter_temporal_reactive_mask(const PcMetalPresenter *p);
+/* Lifecycle suspend/resume (issue #26): suspended releases any pending drawable/command buffer and makes render/
+ * present no-ops until resumed; resume releases stale state and resyncs the drawable size for the next frame. */
+void pc_metal_presenter_set_suspended(PcMetalPresenter *p, int suspended);
+/* Drops the software-path RGBA upload scratch buffer (rebuilt on demand) for an iOS memory warning. */
+void pc_metal_presenter_low_memory(PcMetalPresenter *p);
 /* Commits the command buffer encoded by render and presents its drawable; waits only until scheduled. 0 or -1. */
 int pc_metal_presenter_present(PcMetalPresenter *p, char *err, size_t err_size);
 const char *pc_metal_presenter_device(const PcMetalPresenter *p);

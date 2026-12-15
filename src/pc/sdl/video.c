@@ -7,6 +7,9 @@
 #ifdef __APPLE__
 #include "../gpu/metal/metal_presenter.h"
 #endif
+#ifdef PC_IOS
+#include "../runtime/app_lifecycle.h"
+#endif
 
 #include <SDL3/SDL.h>
 
@@ -39,11 +42,38 @@ struct PcVideo {
     u8 *last;               /* the picture of the last present */
     u32 last_w, last_h;
     int quit, pad;
+    int suspended;          /* iOS lifecycle paused: no present until resumed */
+    PcVideoLifecycleFn lifecycle_fn;
+    void *lifecycle_user;
+    int lifecycle_watch;
     PcPresenterPacer pacer;
     PcVideoTiming timing;
 };
 
 static void set_err(char *err, size_t n, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+
+#ifdef PC_IOS
+/* SDL delivers application lifecycle events only to event watchers (not the event queue). Translate them to the
+ * platform-neutral app_lifecycle events for the front end. */
+static bool SDLCALL video_lifecycle_watch(void *userdata, SDL_Event *event) {
+    PcVideo *v = userdata;
+    PcAppEvent app_event = 0;
+
+    switch (event->type) {
+    case SDL_EVENT_WILL_ENTER_BACKGROUND: app_event = PC_APP_EVENT_WILL_RESIGN_ACTIVE; break;
+    case SDL_EVENT_DID_ENTER_BACKGROUND: app_event = PC_APP_EVENT_DID_ENTER_BACKGROUND; break;
+    case SDL_EVENT_WILL_ENTER_FOREGROUND: app_event = PC_APP_EVENT_WILL_ENTER_FOREGROUND; break;
+    case SDL_EVENT_DID_ENTER_FOREGROUND: app_event = PC_APP_EVENT_DID_BECOME_ACTIVE; break;
+    case SDL_EVENT_LOW_MEMORY: app_event = PC_APP_EVENT_LOW_MEMORY; break;
+    case SDL_EVENT_TERMINATING: app_event = PC_APP_EVENT_TERMINATING; break;
+    default: break;
+    }
+    if (app_event != 0 && v != NULL && v->lifecycle_fn != NULL) {
+        v->lifecycle_fn((int)app_event, v->lifecycle_user);
+    }
+    return true;
+}
+#endif
 
 static void set_err(char *err, size_t n, const char *fmt, ...) {
     va_list ap;
@@ -359,6 +389,15 @@ PcVideo *pc_video_open_player_with_options(int scale, int pace, const PcUserConf
         return NULL;
     }
     v->pad = 1;
+#ifdef PC_IOS
+    if (!v->lifecycle_watch) {
+        if (SDL_AddEventWatch(video_lifecycle_watch, v)) {
+            v->lifecycle_watch = 1;
+        } else {
+            fprintf(stderr, "pc_game: lifecycle: cannot install the SDL event watcher: %s\n", SDL_GetError());
+        }
+    }
+#endif
     pc_presenter_pacer_init(&v->pacer, pace, SDL_GetTicksNS());
     if (fullscreen) {
         char why[256];
@@ -423,6 +462,9 @@ int pc_video_present_metal_gpu(PcVideo *v, void *color_texture, void *raw_textur
         set_err(err, err_size, "the window is not on the Metal presenter");
         return -1;
     }
+    if (v->suspended) {
+        return 0;
+    }
     if (area == NULL || area->w == 0 || area->h == 0) {
         set_err(err, err_size, "an empty picture");
         return -1;
@@ -470,6 +512,9 @@ int pc_video_present_metal_gpu_ex(PcVideo *v, void *color_texture, void *raw_tex
     if (v == NULL || v->metal == NULL) {
         set_err(err, err_size, "the window is not on the Metal presenter");
         return -1;
+    }
+    if (v->suspended) {
+        return 0;
     }
     if (area == NULL || area->w == 0 || area->h == 0) {
         set_err(err, err_size, "an empty picture");
@@ -592,6 +637,9 @@ int pc_video_bind(int gamepad, u16 bit, const char *name) {
 int pc_video_pump(PcVideo *v) {
     SDL_Event ev;
 
+    if (v == NULL) {
+        return 0;
+    }
     SDL_UpdateGamepads();
     while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
@@ -609,7 +657,7 @@ int pc_video_pump(PcVideo *v) {
         }
     }
 #ifdef __APPLE__
-    if (v->metal != NULL) {
+    if (v->metal != NULL && !v->suspended) {
         int pw = 0, ph = 0;
         if (SDL_GetWindowSizeInPixels(v->window, &pw, &ph) && pw > 0 && ph > 0) {
             char err[256];
@@ -628,6 +676,13 @@ int pc_video_present(PcVideo *v, const u8 *rgb, u32 w, u32 h, char *err, size_t 
     Uint64 present_start = 0;
     int failed = 0;
 
+    if (v == NULL) {
+        set_err(err, err_size, "no video");
+        return -1;
+    }
+    if (v->suspended) {
+        return 0;
+    }
     if (w < 1 || h < 1) {
         set_err(err, err_size, "an empty picture");
         return -1;
@@ -711,6 +766,59 @@ int pc_video_present(PcVideo *v, const u8 *rgb, u32 w, u32 h, char *err, size_t 
     return 0;
 }
 
+void pc_video_set_lifecycle_callback(PcVideo *v, PcVideoLifecycleFn fn, void *user) {
+    if (v == NULL) return;
+    v->lifecycle_fn = fn;
+    v->lifecycle_user = user;
+}
+
+void pc_video_lifecycle_pause(PcVideo *v) {
+    if (v == NULL) return;
+    v->suspended = 1;
+#ifdef __APPLE__
+    if (v->metal != NULL) pc_metal_presenter_set_suspended(v->metal, 1);
+#endif
+}
+
+void pc_video_lifecycle_resume(PcVideo *v) {
+    if (v == NULL) return;
+    v->suspended = 0;
+#ifdef __APPLE__
+    if (v->metal != NULL) {
+        pc_metal_presenter_set_suspended(v->metal, 0);
+        {
+            int pw = 0, ph = 0;
+            if (SDL_GetWindowSizeInPixels(v->window, &pw, &ph) && pw > 0 && ph > 0) {
+                char err[256];
+                if (pc_metal_presenter_resize(v->metal, (u32)pw, (u32)ph, err, sizeof(err)) != 0) {
+                    fprintf(stderr, "pc_game: %s\n", err);
+                }
+            }
+        }
+    }
+#endif
+}
+
+void pc_video_lifecycle_low_memory(PcVideo *v) {
+    if (v == NULL) return;
+    free(v->last);
+    v->last = NULL;
+    v->last_w = 0;
+    v->last_h = 0;
+#ifdef __APPLE__
+    if (v->metal != NULL) pc_metal_presenter_low_memory(v->metal);
+#endif
+}
+
+int pc_video_pause_wait(PcVideo *v) {
+    if (v == NULL) {
+        SDL_Delay(16);
+        return 0;
+    }
+    SDL_Delay(16);
+    return pc_video_pump(v);
+}
+
 void pc_video_measure(PcVideo *v) {
     v->pacer.measure = 1;
 #ifdef __APPLE__
@@ -753,6 +861,12 @@ void pc_video_close(PcVideo *v) {
     if (v == NULL) {
         return;
     }
+#ifdef PC_IOS
+    if (v->lifecycle_watch) {
+        SDL_RemoveEventWatch(video_lifecycle_watch, v);
+        v->lifecycle_watch = 0;
+    }
+#endif
     if (v->pad) {
         pc_pad_sdl_quit();
     }

@@ -1,4 +1,4 @@
-# Building and running on iOS (bring-up spike, issue #25)
+# Building and running on iOS (bring-up spike, issues #25 and #26)
 
 This guide covers the first iOS milestone of the native PC port: an arm64 iOS build of the C/Objective-C++ game
 core, runtime, Metal presenter/R1 renderer and support libraries, a minimal `Mega Man Legends.app` bundle, and a
@@ -193,6 +193,10 @@ bundle built before this change can be rebuilt with `tools/pc/ios_app.py`.
   `-std=ios-metal2.3` with `-mios-simulator-version-min=16.0`/`-mios-version-min=16.0`.
 - `tools/pc/ios_app.py`: iOS bundle writer/validator (`Info.plist`, `PkgInfo`, arm64 Mach-O check, metallibs,
   ad-hoc codesign when available, `--check`).
+- `src/pc/gpu/metal/ios_runtime.mm` + `src/pc/sdl/ios_runtime.h`: iOS-only AVAudioSession/container-home bridge;
+  `configure_pc.py` links `AVFoundation` on both iOS SDK slices. `src/pc/runtime/app_lifecycle.{c,h}` is the pure-C
+  lifecycle state machine, `src/pc/card/card_path.c` the testable default card path rule, and
+  `src/pc/sdl/{video,audio}.c` + `src/pc/gpu/metal/metal_presenter.mm` add the pause/resume/low-memory hooks.
 - `src/pc/gpu/cap_policy.c`: MetalFX reason text now names macOS 13 / iOS 16.
 - `src/pc/game/pc_main.c`: `#include <SDL3/SDL_main.h>` and synthesized iOS arguments under `#ifdef PC_IOS`; the
   SDL3 iOS app delegate/scene entry (`SDL_main`/`SDL_RunApp`) is linked. Coroutines/ucontext and the Mach-O arena
@@ -200,7 +204,9 @@ bundle built before this change can be rebuilt with `tools/pc/ios_app.py`.
 
 ## Verification and tests
 
-Targeted unit tests (no disc, no data; include `test_pc_ios.py` for the bundle writer and Metal shader SDK flags):
+Targeted unit tests (no disc, no data; include `test_pc_ios.py` for the bundle writer, Metal shader SDK flags,
+the iOS card-path rule and the pure-C lifecycle state machine, plus the iOS path tests in `test_pc_user.py` and the
+audio suspend/resume checks in `test_pc_sdl_macos.py`):
 
 ```sh
 .venv/bin/python -m pytest -q \
@@ -210,6 +216,114 @@ Targeted unit tests (no disc, no data; include `test_pc_ios.py` for the bundle w
 
 The Simulator smoke and device compile/link commands above are the end-to-end checks. `PC_JOBS=2 make mac`
 still builds the existing macOS desktop binary; no game data is committed by any of these commands.
+
+## Runtime paths, lifecycle, audio session and saves (issue #26)
+
+The runtime now treats the iOS process as an app: paths stay in the app container, the frame loop pauses and resumes
+across UIKit app lifecycle events, AVAudioSession is configured and observed explicitly, and memory cards/config are
+flushed on background/termination. Desktop macOS/Linux/Windows path, lifecycle and audio behavior is unchanged.
+
+### Sandbox paths
+
+The app container's `HOME` (or `NSHomeDirectory()` if `HOME` is missing/relative) is the only path root on iOS;
+`XDG_CONFIG_HOME`/`XDG_DATA_HOME` are ignored on iOS and no host/cwd path is consulted.
+
+| What | iOS location |
+|---|---|
+| Player config | `$HOME/Documents/Mega Man Legends PC/config.ini` |
+| Memory cards | `$HOME/Documents/Mega Man Legends PC/card1.mcd` (card 2: `card2.mcd`) |
+| User-visible documents root | `$HOME/Documents` (`PcUserPaths.documents`) |
+| App-support cache/metadata root | `$HOME/Library/Application Support/Mega Man Legends PC` (`PcUserPaths.app_support`) |
+
+`Documents/Mega Man Legends PC` is inside the File Sharing/open-in-place `Documents` folder (the Info.plist keeps
+`UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace`), is backed up with the app, and is visible in the
+Files app; relative `disc=`/`card1=`/`card2_path=` entries in `config.ini` resolve beside the config file there. The
+`Application Support` root is available for disc-import cache/metadata and other app-support data (no importer UI is in
+this runtime issue). The iOS default card path uses the same rule as `pc_user_paths` (`src/pc/card/card_path.c`).
+`pc_main.c`'s temporary no-command-line argument synthesis looks for a disc in this order: `MML_IOS_DISC`/`MML_IOS_CUE`
+or an explicit `--cue`/`--chd` in `MML_IOS_ARGS`; `$HOME/Documents/MML.cue` then `.chd` (the #25 spike location);
+`Documents/Mega Man Legends PC/MML.cue` then `.chd`; `Library/Application Support/Mega Man Legends PC/MML.cue` then
+`.chd`; and finally a `disc=` path in `config.ini` (relative to the config directory). No fork/exec or desktop
+launcher/helper is compiled into the iOS program.
+
+### App lifecycle
+
+`src/pc/runtime/app_lifecycle.{c,h}` is a pure-C state machine (unit-tested); `src/pc/sdl/video.c` installs an SDL event
+watch on iOS and maps `WILL_ENTER_BACKGROUND`/`DID_ENTER_BACKGROUND`/`WILL_ENTER_FOREGROUND`/`DID_ENTER_FOREGROUND`/
+`LOW_MEMORY`/`TERMINATING` to it. The front end (`src/pc/game/frontend.c`) applies the returned actions:
+
+- **Resign active / enter background:** pause the audio output stream, release any pending Metal drawable/command
+  buffer, drop the `AVAudioSession` active state, flush dirty memory cards (`pc_cardhost_flush`) and re-save changed
+  config (`pc_user_config_save` skips an unchanged file), then stop presenting. `PC_HOOK(idle)` (`src/pc/runtime/hooks.c`)
+  blocks in the front end's wait callback (`pc_video_pause_wait` pumps SDL events and sleeps 16 ms), so virtual time,
+  sound and rendering stop while the app is inactive; duplicate events from UIKit/SDL are idempotent.
+- **Foreground / become active:** reactivate `AVAudioSession`, resynchronise the Metal drawable size (releasing stale
+  drawables), clear stale ring/stream audio and reset the rate control, resume the audio stream and continue the game
+  loop without a crash or a stale frame. `WILL_ENTER_FOREGROUND` alone does not resume until `DID_ENTER_FOREGROUND`.
+- **Audio interruption:** begin pauses the game/audio stream; end reactivates the session before SDL CoreAudio restarts
+  its AudioQueue and resumes the game if the app is active (if the app is backgrounded it stays paused until active).
+- **Memory warning:** frees rebuildable caches (`pc_video_lifecycle_low_memory`: cached last picture and the Metal
+  presenter's RGBA upload scratch) and logs the warning count.
+- **Terminating:** pauses and flushes cards/config once; exit/card-host finalizers still run their normal write-back.
+
+No `UIBackgroundModes` (including `audio`) is declared, so iOS suspends the game in the background after the flush.
+
+### Audio session
+
+`src/pc/sdl/ios_runtime.mm` (+ `ios_runtime.h`) is the iOS-only Objective-C++ bridge linked with `AVFoundation`
+(`configure_pc.py` adds `-framework AVFoundation` to both iOS slices):
+
+- `pc_audio_open` sets the SDL audio category hint to `playback` and calls `pc_ios_audio_session_start()` before
+  SDL opens its stream; the bridge configures `AVAudioSessionCategoryPlayback`, mode `Default`, no mixing options,
+  registers interruption/route-change/media-services-reset/`UIApplicationDidBecomeActive` observers **before** SDL's
+  CoreAudio listener, and activates the session before SDL resumes the stream.
+- Interruption begin pauses the SDL stream and the game. Interruption end synchronously reactivates the session (with
+  one retry) before SDL's AudioQueue restart runs, then reports the event on the main thread; `shouldResume` is logged
+  and the game resumes once the app is active. Route changes are logged and re-apply the active playback session.
+  Media-services reset reconfigure the session and reset/reopen the SDL stream state. `pc_ios_audio_session_stop`
+  deactivates with `NotifyOthersOnDeactivation` and removes observers on device close.
+- `pc_audio_set_suspended` (`src/pc/sdl/audio.c`) pauses/resumes the SDL device, clears the stream and ring, and resets
+  the dynamic rate control under the stream lock, keeping the audio stats invariant (`frames_in = frames_device +
+  queued + dropped`). Desktop audio code paths are unchanged.
+
+### Cards and saves in the sandbox
+
+The card host's existing pinned-directory, `flock` sidecar lock, temporary-file + `fsync` + `renameat` + directory
+`fsync` write-back and Darwin `F_GETPATH` naming all work in the simulator container (paths under
+`Library/Developer/CoreSimulator/Devices/.../Containers/Data/Application/<UUID>/Documents/...`; `F_GETPATH` is in the
+iOS SDK). The simulator checks below verify the default card is created in `Documents/Mega Man Legends PC` through the
+same atomic write-image path, its `.lock` sidecar is created, and config/card bytes survive terminate/relaunch and a
+copy into a freshly installed app container. Host contention/rename/crash tests remain in `pc_cardtest`
+(`src/pc/cardtest/host_test.c`) and `tests/test_pc_card_host.py`.
+
+Lifecycle/audio diagnostics on stderr (bounded smoke logs):
+
+```text
+pc_game: ios sandbox: config=.../Documents/Mega Man Legends PC/config.ini ... app_support=.../Library/Application Support/Mega Man Legends PC
+pc_game: ios audio: AVAudioSession category=AVAudioSessionCategoryPlayback mode=AVAudioSessionModeDefault (...)
+pc_game: ios lifecycle: will_resign_active detail=0 actions=0x5 state=inactive paused=1
+pc_game: ios lifecycle: did_become_active detail=0 actions=0x2 state=active paused=0
+```
+
+Bounded simulator lifecycle check (background via Settings, foreground again; the game's frame bound still exits):
+
+```sh
+UDID=68EFE570-533C-41F1-B0F1-B013FCAFF8FA
+SIMCTL_CHILD_MML_IOS_FRAMES=500 SIMCTL_CHILD_MML_IOS_ARGS='--trace-state' \
+  xcrun simctl launch --console "$UDID" org.mml1.MegaManLegends &
+sleep 4
+xcrun simctl launch "$UDID" com.apple.Preferences      # background the game
+sleep 4
+xcrun simctl launch "$UDID" org.mml1.MegaManLegends    # foreground and resume
+```
+
+The log shows `will_resign_active` with `actions=0x5` (pause+flush), `did_enter_background`, `will_enter_foreground`,
+`did_become_active` with `actions=0x2` (resume), then the title state and `frames 500 reached`; the audio summary shows
+device frames continuing after resume. Config/card persistence can be checked by running a short
+`MML_IOS_HEADLESS=1 MML_IOS_FRAMES=5` launch twice after editing
+`Documents/Mega Man Legends PC/config.ini` (for example `disc=../import/MML.cue` with the disc moved under
+`Documents/import/`); `simctl uninstall` + `install` + copying `Documents` into the new container preserves the same
+card bytes.
 
 ## Known gaps / remaining for #26-#30
 
@@ -221,8 +335,13 @@ still builds the existing macOS desktop binary; no game data is committed by any
   proven; a non-framebuffer-fetch R1 shader path or a device test is follow-up work. MetalFX is not in the
   Simulator SDK and is compile-disabled there; iphoneos compiles/links it weakly but it is untested on device.
 - **Real iOS front end:** replacing the temporary synthesized CLI/env defaults and `Documents/MML.*` disc import
-  with an on-device path/import UI and configuration; app icon, launch assets and a proper files/bundle flow.
-- **Input and lifecycle:** touch controls/virtual pad, gamepad support, suspend/resume/background handling,
-  audio route changes, orientation/safe-area/full-screen presentation and performance on device.
+  with an on-device path/import UI and configuration (the config/cards/roots now live in the container sandbox,
+  `Documents/Mega Man Legends PC` and `Library/Application Support/Mega Man Legends PC`; app icon, launch assets
+  and a proper files/bundle flow are still future work).
+- **Input and presentation on device:** touch controls/virtual pad, gamepad UI, orientation/safe-area/full-screen
+  presentation and performance on device. Runtime lifecycle, sandbox paths, AVAudioSession interruption/route hooks,
+  card flushing and save persistence are implemented and covered by pure tests plus the simulator background/resume
+  smoke (issue #26); real hardware interruption/route-change/memory-warning behavior and thermal/GPU validation remain
+  for the physical-device issue (#30).
 - **Packaging:** asset catalog/icons, release signing, App Store/TestFlight packaging and notices are outside this
   spike.

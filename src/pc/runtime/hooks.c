@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "clock.h"
+#include "app_lifecycle.h"
 #include "cpu_time.h"
 #include "pc_hooks.h"
 #include "memmap.h"
@@ -60,6 +61,14 @@ void pc_hook_checkpoint(void) {
  * handled yet, and a span of 0 ticks handles it (clock.h). */
 void pc_hook_idle(int waiting) {
     if (waiting) {
+        /* A backgrounded/interrupted app stops advancing virtual time until it is active again; the front end's wait
+         * callback pumps events and sleeps so the foreground/active event can resume it (issue #26). */
+        if (pc_lifecycle_paused()) {
+            pc_lifecycle_wait_if_paused();
+            if (pc_lifecycle_paused()) {
+                return;
+            }
+        }
         pc_clock_advance(pc_clock_ticks_to_vblank());
     }
 }

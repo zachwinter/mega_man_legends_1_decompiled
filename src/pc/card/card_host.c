@@ -3,9 +3,13 @@
 #endif
 /* The memory cards' host side (docs/pc-card.md, "Memory card", "T4: host side"; the contract is in card_host.h). */
 #include "card_host.h"
+#include "card_path.h"
 
 #include "finalizer.h"
 #include "pc_card.h"
+#if defined(PC_IOS)
+#include "ios_runtime.h"
+#endif
 
 #include <errno.h>
 #include <fcntl.h>
@@ -104,23 +108,21 @@ static void point(const char *name) {
 /* ---- paths ---- */
 
 int pc_cardhost_default_path(char *out, size_t size, char *err, size_t err_size) {
-    const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-    int n;
+    const char *home = getenv("HOME"), *xdg = getenv("XDG_DATA_HOME");
+#if defined(PC_IOS)
+    char container[PATH_MAX];
 
-    if (xdg != NULL && xdg[0] == '/') {
-        n = snprintf(out, size, "%s/mml-port/cards/card1.mcd", xdg);
-    } else if (home != NULL && home[0] == '/') {
-        n = snprintf(out, size, "%s/.local/share/mml-port/cards/card1.mcd", home);
-    } else {
-        set_err(err, err_size, "no default card file: XDG_DATA_HOME and HOME are not set to absolute paths (give the card with --card1 PATH, "
-                               "or run without a card with --no-card1)");
-        return -1;
+    if ((home == NULL || home[0] != '/') && pc_ios_runtime_home(container, sizeof(container)) == 0) {
+        home = container;
     }
-    if (n < 0 || (size_t)n >= size) {
-        set_err(err, err_size, "the default card path is too long");
-        return -1;
-    }
-    return 0;
+#endif
+    return pc_card_default_path(
+#if defined(PC_IOS)
+            1,
+#else
+            0,
+#endif
+            home, xdg, out, size, err, err_size);
 }
 
 /* Opens the directory `path` (absolute, a name with no symbolic link: realpath made it) one component at a time, each opened without

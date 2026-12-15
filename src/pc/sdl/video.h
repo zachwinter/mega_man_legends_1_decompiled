@@ -18,6 +18,10 @@
 
 typedef struct PcVideo PcVideo;
 
+/* Lifecycle event callback (issue #26): receives a PcAppEvent value (int) mapped by video.c from SDL's application
+ * events. Installed by the front end; called synchronously from SDL's event watcher. */
+typedef void (*PcVideoLifecycleFn)(int app_event, void *user);
+
 /* Opt-in measurements; present_ns is sampled immediately after SDL_RenderPresent (or the Metal commit/schedule);
  * draw_ns excludes the pacing wait. */
 typedef struct {
@@ -86,6 +90,15 @@ int pc_video_temporal_layout(const PcVideo *v, const PcDisplayArea *area, u32 *i
 void pc_video_temporal_jitter_ps1(const PcVideo *v, const PcDisplayArea *area, double jx, double jy, double *ps1_x,
                                   double *ps1_y);
 int pc_video_temporal_reactive_mask(const PcVideo *v);
+
+/* Lifecycle hooks for iOS (issue #26): pause stops presenting and releases stale Metal drawables, resume resyncs
+ * the drawable for the next frame, low_memory frees rebuildable picture/scratch caches, pause_wait pumps events
+ * plus a short delay while the game loop is blocked in the background. Safe no-ops on desktop/SDL drivers. */
+void pc_video_set_lifecycle_callback(PcVideo *v, PcVideoLifecycleFn fn, void *user);
+void pc_video_lifecycle_pause(PcVideo *v);
+void pc_video_lifecycle_resume(PcVideo *v);
+void pc_video_lifecycle_low_memory(PcVideo *v);
+int pc_video_pause_wait(PcVideo *v);
 
 /* D9 S17's measured-run hook (pc_game --test-late): delays the next present by ns, then re-anchors the 60 Hz schedule
  * after it (counted in reanchors); the delay is not paid back. No effect when the window is not paced. */

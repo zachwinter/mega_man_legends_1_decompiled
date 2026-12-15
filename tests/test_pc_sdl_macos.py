@@ -703,6 +703,31 @@ int main(void) {
         s = pc_audio_stats(out);
         CHECK(s.frames_in == 1000 && s.frames_device == 0 && s.dropped == 0 && s.queued_bytes == 0 && s.device == 0);
         CHECK(pc_audio_wav(out) == NULL);
+        pc_audio_set_suspended(out, 1);
+        pc_audio_set_suspended(out, 0);
+        CHECK(pc_audio_close(out, 0) == 0);
+    }
+
+    /* lifecycle suspend/resume on a ring-only output: queued frames are discarded and the stats invariant holds */
+    out = pc_audio_test_open_ring();
+    CHECK(out != NULL);
+    if (out) {
+        s16 tmp[200 * 2];
+        pc_audio_put(out, lr, 5000);
+        s = pc_audio_stats(out);
+        CHECK(s.frames_in == 5000 && s.queued_bytes == 5000u * 4u && s.frames_device == 0 && s.dropped == 0);
+        pc_audio_set_suspended(out, 1);
+        s = pc_audio_stats(out);
+        CHECK(s.queued_bytes == 0 && s.frames_device == 5000 && s.dropped == 0 && s.frames_in == 5000);
+        pc_audio_set_suspended(out, 1); /* idempotent */
+        CHECK(pc_audio_stats(out).frames_device == 5000);
+        pc_audio_put(out, lr, 1000);
+        pc_audio_set_suspended(out, 0);
+        s = pc_audio_stats(out);
+        CHECK(s.queued_bytes == 0 && s.frames_device == 6000 && s.frames_in == 6000);
+        pc_audio_put(out, lr, 100);
+        CHECK(pc_audio_test_drain(out, tmp, 100) == 100);
+        CHECK(pc_audio_stats(out).queued_bytes == 0);
         CHECK(pc_audio_close(out, 0) == 0);
     }
 
@@ -771,6 +796,28 @@ int main(void) {
         s = pc_audio_stats(out);
         CHECK(s.device == 1 && s.frames_in == 30u * 735u);
         CHECK(s.frames_device > 0);
+        CHECK(s.frames_in == s.frames_device + s.queued_bytes / 4u + s.dropped);
+        CHECK(pc_audio_close(out, 0) == 0);
+    }
+
+    /* lifecycle suspend/resume on a real (dummy) device stream: pause, drop stale data, resume and keep playing */
+    dummy_driver();
+    out = pc_audio_open(1, 0, NULL, warn, sizeof(warn));
+    CHECK(out != NULL);
+    if (out) {
+        pc_audio_put(out, lr, 735);
+        SDL_Delay(5);
+        pc_audio_set_suspended(out, 1);
+        s = pc_audio_stats(out);
+        CHECK(s.queued_bytes == 0);
+        CHECK(s.frames_in == s.frames_device + s.queued_bytes / 4u + s.dropped);
+        pc_audio_set_suspended(out, 0);
+        for (i = 0; i < 10; i++) {
+            pc_audio_put(out, lr, 735);
+            SDL_Delay(10);
+        }
+        s = pc_audio_stats(out);
+        CHECK(s.device == 1);
         CHECK(s.frames_in == s.frames_device + s.queued_bytes / 4u + s.dropped);
         CHECK(pc_audio_close(out, 0) == 0);
     }

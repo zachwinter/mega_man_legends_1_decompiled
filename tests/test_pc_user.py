@@ -58,11 +58,16 @@ int main(int argc, char **argv) {
     PcUserPlatform platform = PC_USER_PLATFORM_NATIVE;
     if (platform_name != NULL && strcmp(platform_name, "xdg") == 0) platform = PC_USER_PLATFORM_XDG;
     if (platform_name != NULL && strcmp(platform_name, "macos") == 0) platform = PC_USER_PLATFORM_MACOS;
+    if (platform_name != NULL && strcmp(platform_name, "ios") == 0) platform = PC_USER_PLATFORM_IOS;
     if (pc_user_paths_for(platform, &paths, err, sizeof(err)) != 0) {
         fprintf(stderr, "%s\n", err); return 2;
     }
     printf("config=%s\ndata=%s\ncard=%s\ncard2_default=%s\n", paths.config, paths.data, paths.card1, paths.card2);
     if (argc > 1 && strcmp(argv[1], "paths") == 0) return 0;
+    if (argc > 1 && strcmp(argv[1], "roots") == 0) {
+        printf("documents=%s\napp_support=%s\n", paths.documents, paths.app_support);
+        return 0;
+    }
     if (pc_user_config_load(paths.config, &config, &created, err, sizeof(err)) != 0) {
         fprintf(stderr, "%s\n", err); return 2;
     }
@@ -278,6 +283,67 @@ def test_macos_missing_or_relative_home_without_xdg_is_an_error(parser, player_e
 
 def test_macos_long_paths_fail_without_truncation(parser, player_env):
     env = {**macos_env(player_env), "HOME": "/" + "x" * 4080}
+    p = run([parser], env=env)
+    assert p.returncode == 2 and "shorter than" in p.stderr
+
+
+def ios_env(player_env, home):
+    env = {**player_env, "MML_TEST_PLATFORM": "ios", "HOME": str(home)}
+    return env
+
+
+def test_ios_paths_use_container_documents_and_ignore_xdg(parser, player_env, tmp_path):
+    """iOS paths stay inside the app container under Documents/Mega Man Legends PC; absolute XDG overrides are ignored."""
+    home = tmp_path / "Containers/Data/Application/ABCDEF"
+    env = {**ios_env(player_env, home),
+           "XDG_CONFIG_HOME": str(tmp_path / "outside-config"),
+           "XDG_DATA_HOME": str(tmp_path / "outside-data")}
+    p = run([parser, "paths"], env=env, cwd=tmp_path)
+    assert p.returncode == 0, p.stderr
+    base = home / "Documents" / f"{APP_NAME} PC"
+    values = dict(line.split("=", 1) for line in p.stdout.splitlines())
+    assert values == {"config": f"{base}/config.ini", "data": str(base),
+                      "card": f"{base}/card1.mcd", "card2_default": f"{base}/card2.mcd"}
+    assert not home.exists() and not (tmp_path / "outside-config").exists() and not (tmp_path / "outside-data").exists()
+    p = run([parser, "roots"], env=env, cwd=tmp_path)
+    assert p.returncode == 0, p.stderr
+    roots = dict(line.split("=", 1) for line in p.stdout.splitlines())
+    assert roots["documents"] == f"{home}/Documents"
+    assert roots["app_support"] == f"{home}/Library/Application Support/{APP_NAME} PC"
+
+
+def test_ios_first_use_creates_config_in_container_and_persists(parser, player_env, tmp_path):
+    home = tmp_path / "Containers/Data/Application/ABCDEF"
+    env = ios_env(player_env, home)
+    p = run([parser], env=env, cwd=tmp_path)
+    assert p.returncode == 0, p.stderr
+    got = dict(line.split("=", 1) for line in p.stdout.splitlines())
+    base = home / "Documents" / f"{APP_NAME} PC"
+    path = base / "config.ini"
+    assert got["config"] == str(path) and got["card"] == str(base / "card1.mcd")
+    assert got["created"] == "1" and path.is_file()
+    assert not (home / "Library").exists() and not (base / "card1.mcd").exists()
+    before = path.read_bytes()
+    again, warnings = parsed(parser, env)
+    assert not warnings and again["created"] == "0" and path.read_bytes() == before
+    path.write_text('disc=discs/MML.chd\n[cards]\ncard1="saves/my card.mcd"\n')
+    got, warnings = parsed(parser, env)
+    assert not warnings
+    assert got["disc"] == str(base / "discs/MML.chd")
+    assert got["card1"] == str(base / "saves/my card.mcd")
+
+
+def test_ios_missing_or_relative_home_is_an_error(parser, player_env):
+    for home in (None, "relative/path"):
+        env = ios_env(player_env, home if home is not None else "/unused")
+        if home is None:
+            env.pop("HOME")
+        p = run([parser], env=env)
+        assert p.returncode == 2 and "iOS player paths" in p.stderr and "Documents" in p.stderr
+
+
+def test_ios_long_paths_fail_without_truncation(parser, player_env):
+    env = ios_env(player_env, "/" + "x" * 4080)
     p = run([parser], env=env)
     assert p.returncode == 2 and "shorter than" in p.stderr
 
