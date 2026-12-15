@@ -32,6 +32,17 @@ static PcGpuDeviceInfo dev_apple(void) {
     return d;
 }
 
+static PcGpuDeviceInfo dev_ios(int tablet, PcGpuFamily family) {
+    PcGpuDeviceInfo d = dev_apple();
+    d.platform = PC_GPU_PLATFORM_IOS;
+    d.form_factor = tablet ? PC_GPU_FORM_FACTOR_TABLET : PC_GPU_FORM_FACTOR_PHONE;
+    d.family = family;
+    d.max_texture_dim = 16384;
+    d.recommended_working_set = 2ull * 1024 * 1024 * 1024;
+    d.physical_memory = 6ull * 1024 * 1024 * 1024;
+    return d;
+}
+
 static void test_arch_vendor(void) {
     const char *arch = pc_gpu_arch_name();
     CHECK(strcmp(arch, "arm64") == 0 || strcmp(arch, "x86_64") == 0);
@@ -56,9 +67,10 @@ static void test_scale_policy(void) {
     PcGpuScalePolicy p;
     char why[64];
 
-    /* Normal Apple silicon: the existing 8x cap and min(recommended/4, 512 MiB) budget at normal scales. */
+    /* Normal Apple silicon: the existing 8x cap, default 4x and min(recommended/4, 512 MiB) budget. */
     pc_gpu_scale_policy(&d, 12, &p);
-    CHECK(p.max_scale == 8 && p.max_texture_dim == 16384 && p.budget_bytes == 512ull * 1024 * 1024);
+    CHECK(p.max_scale == 8 && p.default_scale == 4 && p.max_texture_dim == 16384 &&
+          p.budget_bytes == 512ull * 1024 * 1024);
     CHECK(p.reason[0] == 0);
     CHECK(pc_gpu_scale_clamp_with_policy(4, &d, 12, &p, why, sizeof(why)) == 4 && why[0] == 0);
     CHECK(pc_gpu_scale_clamp_with_policy(8, &d, 12, &p, why, sizeof(why)) == 8 && why[0] == 0);
@@ -143,6 +155,107 @@ static void test_scale_policy(void) {
     CHECK(pc_gpu_scale_clamp_with_policy(4, NULL, 12, NULL, why, sizeof(why)) == 4 && why[0] == 0);
 }
 
+static void test_ios_scale_policy(void) {
+    PcGpuDeviceInfo d = dev_ios(0, PC_GPU_FAMILY_APPLE7);
+    PcGpuScalePolicy p;
+    char why[64];
+
+    /* Modern iPhone: conservative 4x cap, default 2x, min(ws/8, deviceMem/8, 256 MiB) budget for color/raw/depth. */
+    pc_gpu_scale_policy(&d, 12, &p);
+    CHECK(p.max_scale == 4 && p.default_scale == 2 && p.max_texture_dim == 16384);
+    CHECK(p.budget_bytes == 256ull * 1024 * 1024);
+    CHECK(strstr(p.reason, "iPhone") != NULL);
+    CHECK(pc_gpu_scale_clamp_with_policy(2, &d, 12, &p, why, sizeof(why)) == 2 && why[0] == 0);
+    CHECK(pc_gpu_scale_clamp_with_policy(8, &d, 12, &p, why, sizeof(why)) == 4 &&
+          strstr(why, "iPhone") != NULL);
+    /* Temporal inputs reserve the RGBA16Float aux texture too (20 bytes/scaled pixel): 4x = 160 MiB fits. */
+    CHECK(pc_gpu_scale_clamp_with_policy(4, &d, 20, &p, why, sizeof(why)) == 4);
+
+    /* iPad: 6x cap, default 3x, larger 384 MiB budget; 6x with temporal aux (360 MiB) still fits. */
+    d = dev_ios(1, PC_GPU_FAMILY_APPLE8);
+    d.recommended_working_set = 3ull * 1024 * 1024 * 1024;
+    d.physical_memory = 8ull * 1024 * 1024 * 1024;
+    pc_gpu_scale_policy(&d, 20, &p);
+    CHECK(p.max_scale == 6 && p.default_scale == 3 && p.max_texture_dim == 16384);
+    CHECK(p.budget_bytes == 384ull * 1024 * 1024);
+    CHECK(strstr(p.reason, "iPad") != NULL);
+    CHECK(pc_gpu_scale_clamp_with_policy(6, &d, 20, &p, why, sizeof(why)) == 6);
+    CHECK(pc_gpu_scale_clamp_with_policy(8, &d, 20, &p, why, sizeof(why)) == 6 &&
+          strstr(why, "memory") != NULL);
+    CHECK(pc_gpu_scale_clamp_with_policy(8, &d, 12, &p, why, sizeof(why)) == 6 &&
+          strstr(why, "iPad") != NULL);
+
+    /* Old iPhone GPU (pre-Apple7 / unknown): 3x cap, 8K texture limit and 192 MiB budget even if Metal reports 16K. */
+    d = dev_ios(0, PC_GPU_FAMILY_LEGACY);
+    pc_gpu_scale_policy(&d, 20, &p);
+    CHECK(p.max_scale == 3 && p.default_scale == 2 && p.max_texture_dim == 8192);
+    CHECK(p.budget_bytes == 192ull * 1024 * 1024);
+    CHECK(strstr(p.reason, "old") != NULL && strstr(p.reason, "iPhone") != NULL);
+    CHECK(pc_gpu_scale_clamp_with_policy(6, &d, 20, &p, why, sizeof(why)) == 3 &&
+          strstr(why, "old") != NULL);
+    /* Zero/missing texture limit on an old iOS device gets the conservative 8K family limit. */
+    d.max_texture_dim = 0;
+    pc_gpu_scale_policy(&d, 20, &p);
+    CHECK(p.max_texture_dim == 8192);
+    /* Old iPad keeps 4x and a 256 MiB legacy budget. */
+    d = dev_ios(1, PC_GPU_FAMILY_UNKNOWN);
+    pc_gpu_scale_policy(&d, 20, &p);
+    CHECK(p.max_scale == 4 && p.max_texture_dim == 8192 && p.budget_bytes == 256ull * 1024 * 1024);
+
+    /* Low-memory iPhone: ws/8 = 32 MiB budget clamps 4x to 2x at 12 bpp, and to 1x when temporal aux is reserved. */
+    d = dev_ios(0, PC_GPU_FAMILY_APPLE7);
+    d.recommended_working_set = 256ull * 1024 * 1024;
+    d.physical_memory = 2ull * 1024 * 1024 * 1024;
+    pc_gpu_scale_policy(&d, 12, &p);
+    CHECK(p.budget_bytes == 32ull * 1024 * 1024 && p.default_scale == 2);
+    CHECK(pc_gpu_scale_clamp_with_policy(4, &d, 12, &p, why, sizeof(why)) == 2 &&
+          strstr(why, "memory") != NULL);
+    pc_gpu_scale_policy(&d, 20, &p);
+    CHECK(p.default_scale == 1);   /* 2x temporal (40 MiB) does not fit the 32 MiB budget */
+    CHECK(pc_gpu_scale_clamp_with_policy(4, &d, 20, &p, why, sizeof(why)) == 1 &&
+          strstr(why, "memory") != NULL);
+
+    /* Device memory alone can cap the budget too (small RAM with a generously reported working set). */
+    d = dev_ios(0, PC_GPU_FAMILY_APPLE7);
+    d.recommended_working_set = 2ull * 1024 * 1024 * 1024;
+    d.physical_memory = 1024ull * 1024 * 1024;
+    pc_gpu_scale_policy(&d, 20, &p);
+    CHECK(p.budget_bytes == 128ull * 1024 * 1024);
+
+    /* Low Power Mode and thermal pressure reduce defaults/max/budget, with reasons appended. */
+    d = dev_ios(0, PC_GPU_FAMILY_APPLE7);
+    d.low_power_mode = 1;
+    pc_gpu_scale_policy(&d, 20, &p);
+    CHECK(p.max_scale == 3 && p.default_scale == 2 && p.budget_bytes == 128ull * 1024 * 1024);
+    CHECK(strstr(p.reason, "low power") != NULL);
+    d = dev_ios(0, PC_GPU_FAMILY_APPLE7);
+    d.thermal_state = 2;
+    pc_gpu_scale_policy(&d, 20, &p);
+    CHECK(p.max_scale == 3 && p.default_scale == 2 && strstr(p.reason, "thermal") != NULL);
+    d.thermal_state = 3;
+    pc_gpu_scale_policy(&d, 20, &p);
+    CHECK(p.max_scale == 2 && p.default_scale == 1 && p.budget_bytes == 64ull * 1024 * 1024);
+    CHECK(strstr(p.reason, "thermal critical") != NULL);
+    /* iPad low power reduces to 3x default 2x and 256 MiB. */
+    d = dev_ios(1, PC_GPU_FAMILY_APPLE8);
+    d.recommended_working_set = 3ull * 1024 * 1024 * 1024;
+    d.physical_memory = 8ull * 1024 * 1024 * 1024;
+    d.low_power_mode = 1;
+    pc_gpu_scale_policy(&d, 20, &p);
+    CHECK(p.max_scale == 3 && p.default_scale == 2 && p.budget_bytes == 256ull * 1024 * 1024);
+
+    /* iOS Simulator is conservative and never trusts the host's huge memory/GPU. */
+    d = dev_ios(0, PC_GPU_FAMILY_LEGACY);
+    d.is_simulator = 1;
+    d.recommended_working_set = 16ull * 1024 * 1024 * 1024;
+    d.physical_memory = 64ull * 1024 * 1024 * 1024;
+    pc_gpu_scale_policy(&d, 20, &p);
+    CHECK(p.max_scale == 3 && p.default_scale == 2 && p.budget_bytes == 192ull * 1024 * 1024);
+    CHECK(strstr(p.reason, "Simulator") != NULL);
+    /* Requesting scale 0 (auto) clamps to 1x, never unlimited. */
+    CHECK(pc_gpu_scale_clamp_with_policy(0, &d, 20, &p, why, sizeof(why)) == 1);
+}
+
 static void test_metalfx_policy(void) {
     PcGpuDeviceInfo d = dev_apple();
     PcMetalFxProbe probe = {1, 1, 1, 1};
@@ -196,11 +309,39 @@ static void test_metalfx_policy(void) {
     CHECK(c.spatial == 0 && c.temporal == 0 && strstr(c.reason, "no Metal device") != NULL);
     pc_metal_fx_caps_policy(NULL, &probe, &c);
     CHECK(c.spatial == 0 && strstr(c.reason, "no Metal device") != NULL);
+
+    /* iOS: simulator has no MetalFX.framework, so mocked supportsDevice yes still greys it with a Simulator reason. */
+    d = dev_ios(0, PC_GPU_FAMILY_APPLE7);
+    d.is_simulator = 1;
+    probe = (PcMetalFxProbe){1, 1, 1, 1};
+    pc_metal_fx_caps_policy(&d, &probe, &c);
+    CHECK(c.spatial == 0 && c.temporal == 0 && c.temporal_reactive == 0);
+    CHECK(strstr(c.reason, "Simulator") != NULL && strstr(c.reason, "iPhone") != NULL);
+    /* iOS 16+ physical device with supportsDevice: spatial+temporal and reactive mask on iOS 17.4+. */
+    d.is_simulator = 0;
+    pc_metal_fx_caps_policy(&d, &probe, &c);
+    CHECK(c.spatial == 1 && c.temporal == 1 && c.temporal_reactive == 1 && c.reason[0] == 0);
+    probe.os_reactive_mask = 0;
+    pc_metal_fx_caps_policy(&d, &probe, &c);
+    CHECK(c.spatial == 1 && c.temporal == 1 && c.temporal_reactive == 0 && c.reason[0] == 0);
+    /* Old iOS (<16): framework availability false -> greyed with the iOS 16 reason. */
+    probe.os_supports = 0;
+    pc_metal_fx_caps_policy(&d, &probe, &c);
+    CHECK(c.spatial == 0 && c.temporal == 0 && strstr(c.reason, "iOS 16") != NULL);
+    /* Physical device without MetalFX support (older Apple GPU) greys cleanly. */
+    probe = (PcMetalFxProbe){1, 0, 0, 1};
+    pc_metal_fx_caps_policy(&d, &probe, &c);
+    CHECK(c.spatial == 0 && c.temporal == 0 && strstr(c.reason, "does not support") != NULL);
+    probe.device_supports_spatial = 1;
+    probe.device_supports_temporal = 0;
+    pc_metal_fx_caps_policy(&d, &probe, &c);
+    CHECK(c.spatial == 1 && c.temporal == 0 && strstr(c.reason, "Temporal") != NULL);
 }
 
 int main(void) {
     test_arch_vendor();
     test_scale_policy();
+    test_ios_scale_policy();
     test_metalfx_policy();
     printf("cap_policy: %d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;

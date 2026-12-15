@@ -10,7 +10,16 @@
 #define PC_GPU_BUDGET_APPLE (512ull * 1024ull * 1024ull)
 #define PC_GPU_BUDGET_INTEL (256ull * 1024ull * 1024ull)
 #define PC_GPU_BUDGET_DISCRETE (384ull * 1024ull * 1024ull)
-#define PC_GPU_DEFAULT_TARGET_BPP 12u   /* color RGBA8 + raw RGBA8 + depth D32F */
+#define PC_GPU_DEFAULT_TARGET_BPP PC_GPU_R1_TARGET_BPP   /* color RGBA8 + raw RGBA8 + depth D32F */
+#define PC_GPU_IOS_PHONE_MAX_SCALE 4
+#define PC_GPU_IOS_PHONE_DEFAULT_SCALE 2
+#define PC_GPU_IOS_PHONE_BUDGET_MAX (256ull * 1024ull * 1024ull)
+#define PC_GPU_IOS_PHONE_LEGACY_BUDGET_MAX (192ull * 1024ull * 1024ull)
+#define PC_GPU_IOS_TABLET_MAX_SCALE 6
+#define PC_GPU_IOS_TABLET_DEFAULT_SCALE 3
+#define PC_GPU_IOS_TABLET_BUDGET_MAX (384ull * 1024ull * 1024ull)
+#define PC_GPU_IOS_TABLET_LEGACY_BUDGET_MAX (256ull * 1024ull * 1024ull)
+#define PC_GPU_IOS_LEGACY_MAX_TEXTURE_DIM 8192u
 
 const char *pc_gpu_arch_name(void) {
 #if defined(__arm64__) || defined(__aarch64__)
@@ -75,6 +84,18 @@ void pc_gpu_device_info_init(PcGpuDeviceInfo *info) {
     info->unified_memory = 1;
 }
 
+static void append_reason(char *dst, size_t n, const char *more) {
+    size_t len;
+
+    if (dst == NULL || n == 0 || more == NULL || more[0] == 0) return;
+    len = strlen(dst);
+    if (len == 0) {
+        snprintf(dst, n, "%s", more);
+    } else if (len + 2 < n) {
+        snprintf(dst + len, n - len, ", %s", more);
+    }
+}
+
 void pc_gpu_scale_policy(const PcGpuDeviceInfo *dev_in, u32 bytes_per_pixel, PcGpuScalePolicy *out) {
     PcGpuDeviceInfo fallback;
     const PcGpuDeviceInfo *dev = dev_in;
@@ -83,6 +104,8 @@ void pc_gpu_scale_policy(const PcGpuDeviceInfo *dev_in, u32 bytes_per_pixel, PcG
     uint64_t ws;
     uint64_t budget;
     int max_scale = GPU_FRONT_SCALE_MAX;
+    int default_scale = GPU_FRONT_DEFAULT_SCALE;
+    char reason_buf[64] = "";
     const char *reason = "";
 
     if (out == NULL) return;
@@ -95,10 +118,71 @@ void pc_gpu_scale_policy(const PcGpuDeviceInfo *dev_in, u32 bytes_per_pixel, PcG
     if (bytes_per_pixel == 0) bytes_per_pixel = PC_GPU_DEFAULT_TARGET_BPP;
     arch = (dev->arch != NULL && dev->arch[0] != 0) ? dev->arch : pc_gpu_arch_name();
     max_dim = dev->max_texture_dim;
-    if (max_dim == 0 || max_dim > PC_GPU_MAX_TEXTURE_DIM_DEFAULT) max_dim = PC_GPU_MAX_TEXTURE_DIM_DEFAULT;
     ws = dev->recommended_working_set;
+    if (dev->platform == PC_GPU_PLATFORM_IOS) {
+        int legacy = dev->family == PC_GPU_FAMILY_UNKNOWN || dev->family == PC_GPU_FAMILY_LEGACY;
+        u32 family_dim = legacy ? PC_GPU_IOS_LEGACY_MAX_TEXTURE_DIM : PC_GPU_MAX_TEXTURE_DIM_DEFAULT;
 
-    if (dev->vendor == PC_GPU_VENDOR_INTEL) {
+        if (max_dim == 0 || max_dim > family_dim) max_dim = family_dim;
+    } else if (max_dim == 0 || max_dim > PC_GPU_MAX_TEXTURE_DIM_DEFAULT) {
+        max_dim = PC_GPU_MAX_TEXTURE_DIM_DEFAULT;
+    }
+
+    if (dev->platform == PC_GPU_PLATFORM_IOS) {
+        int tablet = dev->form_factor == PC_GPU_FORM_FACTOR_TABLET;
+        int legacy = dev->family == PC_GPU_FAMILY_UNKNOWN || dev->family == PC_GPU_FAMILY_LEGACY;
+        int thermal = dev->thermal_state;
+        uint64_t fallback_budget = tablet ? (256ull * 1024ull * 1024ull) : (128ull * 1024ull * 1024ull);
+        uint64_t cap = tablet ? PC_GPU_IOS_TABLET_BUDGET_MAX : PC_GPU_IOS_PHONE_BUDGET_MAX;
+        unsigned div = tablet ? 6u : 8u;
+        uint64_t pm;
+
+        max_scale = tablet ? PC_GPU_IOS_TABLET_MAX_SCALE : PC_GPU_IOS_PHONE_MAX_SCALE;
+        default_scale = tablet ? PC_GPU_IOS_TABLET_DEFAULT_SCALE : PC_GPU_IOS_PHONE_DEFAULT_SCALE;
+        if (legacy) {
+            max_scale = tablet ? 4 : 3;
+            cap = tablet ? PC_GPU_IOS_TABLET_LEGACY_BUDGET_MAX : PC_GPU_IOS_PHONE_LEGACY_BUDGET_MAX;
+            if (default_scale > max_scale) default_scale = max_scale;
+        }
+        budget = ws ? ws / div : fallback_budget;
+        pm = dev->physical_memory;
+        if (pm != 0) {
+            uint64_t pm_budget = pm / div;
+            if (pm_budget != 0 && pm_budget < budget) budget = pm_budget;
+        }
+        if (dev->low_power_mode) {
+            if (max_scale > 3) max_scale = 3;
+            if (default_scale > 2) default_scale = 2;
+            if (cap > (tablet ? (256ull * 1024ull * 1024ull) : (128ull * 1024ull * 1024ull)))
+                cap = tablet ? (256ull * 1024ull * 1024ull) : (128ull * 1024ull * 1024ull);
+        }
+        if (thermal >= 2) {
+            if (max_scale > 3) max_scale = 3;
+            if (default_scale > 2) default_scale = 2;
+            if (cap > (tablet ? (256ull * 1024ull * 1024ull) : (128ull * 1024ull * 1024ull)))
+                cap = tablet ? (256ull * 1024ull * 1024ull) : (128ull * 1024ull * 1024ull);
+        }
+        if (thermal >= 3) {
+            if (max_scale > 2) max_scale = 2;
+            default_scale = 1;
+            cap = tablet ? (128ull * 1024ull * 1024ull) : (64ull * 1024ull * 1024ull);
+        }
+        if (budget > cap) budget = cap;
+        if (dev->is_simulator) {
+            snprintf(reason_buf, sizeof(reason_buf), "iOS Simulator conservative cap");
+        } else if (tablet) {
+            snprintf(reason_buf, sizeof(reason_buf), "%s", legacy ? "iOS iPad old GPU conservative cap"
+                                                                  : "iOS iPad conservative cap");
+        } else if (legacy) {
+            snprintf(reason_buf, sizeof(reason_buf), "iOS old iPhone GPU conservative cap");
+        } else {
+            snprintf(reason_buf, sizeof(reason_buf), "iOS iPhone conservative cap");
+        }
+        if (thermal >= 3) append_reason(reason_buf, sizeof(reason_buf), "thermal critical");
+        else if (thermal >= 2) append_reason(reason_buf, sizeof(reason_buf), "thermal pressure");
+        if (dev->low_power_mode) append_reason(reason_buf, sizeof(reason_buf), "low power mode");
+        reason = reason_buf;
+    } else if (dev->vendor == PC_GPU_VENDOR_INTEL) {
         max_scale = 4;
         budget = ws ? ws / 8u : (128ull * 1024ull * 1024ull);
         if (budget > PC_GPU_BUDGET_INTEL) budget = PC_GPU_BUDGET_INTEL;
@@ -117,8 +201,12 @@ void pc_gpu_scale_policy(const PcGpuDeviceInfo *dev_in, u32 bytes_per_pixel, PcG
         }
     }
     if (budget == 0) budget = 1;   /* 0 would mean unlimited to gpu_front_scale_clamp */
+    if (default_scale > max_scale) default_scale = max_scale;
+    if (default_scale < GPU_FRONT_SCALE_MIN) default_scale = GPU_FRONT_SCALE_MIN;
+    default_scale = gpu_front_scale_clamp(default_scale, max_dim, budget, bytes_per_pixel, NULL, 0);
 
     out->max_scale = max_scale;
+    out->default_scale = default_scale;
     out->max_texture_dim = max_dim;
     out->budget_bytes = budget;
     snprintf(out->reason, sizeof(out->reason), "%s", reason);
@@ -152,6 +240,11 @@ void pc_metal_fx_caps_policy(const PcGpuDeviceInfo *dev, const PcMetalFxProbe *p
     memset(out, 0, sizeof(*out));
     if (dev == NULL || !dev->available) {
         snprintf(out->reason, sizeof(out->reason), "no Metal device");
+        return;
+    }
+    if (dev->platform == PC_GPU_PLATFORM_IOS && dev->is_simulator) {
+        snprintf(out->reason, sizeof(out->reason),
+                 "MetalFX is not available in the iOS Simulator build (needs a physical iPhone/iPad)");
         return;
     }
     if (probe == NULL || !probe->os_supports) {

@@ -136,6 +136,69 @@ def test_ios_verify_bundle_rejects_missing_plist_and_scene(tmp_path):
         ios_app.verify_bundle(bundle)
 
 
+def test_embedded_metal_shaders_match_sources_for_ios_runtime_fallback():
+    """Both iOS-compiled Metal renderers carry exact MSL source fallbacks matching their .metal files."""
+    import ast
+    import re
+    metal = ROOT / "src/pc/gpu/metal"
+    pairs = ((metal / "metal_presenter.mm", "kMetalShaderSource", metal / "presenter.metal"),
+             (metal / "metal_presenter.mm", "kMetalUpscalerShaderSource", metal / "upscaler.metal"),
+             (metal / "metal_gpu.mm", "kGpuShaderSource", metal / "gpu.metal"))
+    for mm_path, symbol, source_path in pairs:
+        text = mm_path.read_text()
+        body = re.search(r"static const char " + symbol + r"\[\] =(.*?);\n", text, re.S)
+        assert body is not None, symbol
+        parts = re.findall(r'"((?:\\.|[^"\\])*)"', body.group(1))
+        embedded = "".join(ast.literal_eval('"' + p + '"') for p in parts)
+        assert embedded == source_path.read_text(), source_path.name
+
+
+def test_ios_metallibs_compile_for_simulator_and_device(tmp_path):
+    """All three MSL shaders precompile for both iOS SDKs with ios-metal2.3 / min iOS 16."""
+    metal_dir = ROOT / "src/pc/gpu/metal"
+    shaders = ("presenter.metal", "upscaler.metal", "gpu.metal")
+    for sdk in ("iphonesimulator", "iphoneos"):
+        if build_metal_shader.find_tool("metal", sdk) is None:
+            pytest.skip(f"no Metal toolchain for {sdk}")
+        for name in shaders:
+            out = tmp_path / f"{sdk}-{name}.metallib"
+            rc = build_metal_shader.compile_shader(metal_dir / name, out, sdk=sdk)
+            assert rc == 0, f"{sdk} {name}"
+            assert out.is_file() and out.stat().st_size > 4
+            assert out.read_bytes()[:4] == b"MTLB"
+
+
+def test_ios_objcxx_metal_sources_compile_for_simulator_and_device(tmp_path):
+    """The Metal presenter/R1/iOS runtime ObjC++ sources compile against both iOS SDK triples (no macOS assumptions)."""
+    clangxx = shutil.which("clang++")
+    xcrun = shutil.which("xcrun")
+    if clangxx is None or xcrun is None:
+        pytest.skip("no Xcode clang++/xcrun")
+    sdl_inc = ROOT / "bin/sdl3-src/include"
+    if not (sdl_inc / "SDL3/SDL.h").is_file():
+        pytest.skip("SDL3 headers are not available")
+    flags = ["-std=gnu++17", "-O0", "-DVERSION_PC", "-DNON_MATCHING", "-DPC_IOS=1",
+             "-funsigned-char", "-fno-strict-aliasing", "-fwrapv", "-fcommon",
+             "-Wall", "-Wextra", "-Werror",
+             "-Iinclude", "-Isrc/pc/runtime", "-Isrc/pc/gpu", "-Isrc/pc/gte", "-Isrc/pc/cd",
+             "-Isrc/pc/data", "-Isrc/pc/card", "-Isrc/pc/sdl", "-Isrc/pc/spu",
+             "-Isrc/pc/gpu/metal", f"-I{sdl_inc}"]
+    sources = ("src/pc/gpu/metal/metal_presenter.mm", "src/pc/gpu/metal/metal_gpu.mm",
+               "src/pc/gpu/metal/ios_runtime.mm")
+    for sdk, triple in (("iphonesimulator", "arm64-apple-ios16.0-simulator"), ("iphoneos", "arm64-apple-ios16.0")):
+        r = subprocess.run([xcrun, "--sdk", sdk, "--show-sdk-path"], capture_output=True, text=True)
+        if r.returncode != 0 or not r.stdout.strip():
+            pytest.skip(f"no {sdk} SDK")
+        sysroot = r.stdout.strip()
+        for src in sources:
+            obj = tmp_path / f"{sdk}-{Path(src).stem}.o"
+            r = subprocess.run([clangxx, *flags, "-isysroot", sysroot, "-target", triple,
+                                "-c", str(ROOT / src), "-o", str(obj)],
+                               capture_output=True, text=True, timeout=180)
+            assert r.returncode == 0, f"{sdk} {src}: {r.stderr}"
+            assert obj.stat().st_size > 0
+
+
 def test_metal_shader_ios_sdk_flags_and_tool_lookup(tmp_path, monkeypatch):
     assert build_metal_shader.SDK_FLAGS["macosx"] == ["-std=macos-metal2.3", "-mmacosx-version-min=11.0"]
     sim = build_metal_shader.SDK_FLAGS["iphonesimulator"]

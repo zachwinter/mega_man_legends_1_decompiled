@@ -1789,6 +1789,7 @@ def test_ios_simulator_generation_uses_ios_flags_metal_and_no_desktop_targets(tm
     pcg = e[f"{build}/pc_game"]
     link_rule = unwrap(text.split("rule linkpcgame\n", 1)[1].split("\nrule ", 1)[0])
     assert "-framework UIKit" in link_rule and "-framework Metal" in link_rule
+    assert "-framework Foundation" in link_rule and "-framework QuartzCore" in link_rule
     assert "-framework AVFoundation" in link_rule and "-framework UniformTypeIdentifiers" in link_rule
     assert "-Wl,-weak_framework,MetalFX" not in link_rule
     assert f"--ios-sdk iphonesimulator --deployment-target 16.0" in flat
@@ -1813,7 +1814,8 @@ def test_ios_device_generation_uses_device_triple_and_weak_metalfx(tmp_path, mon
     for rule in ("linkpcgame",):
         cmd = unwrap(text.split(f"rule {rule}\n", 1)[1].split("\nrule ", 1)[0])
         assert "-framework UIKit" in cmd and "-framework AVFoundation" in cmd and "-Wl,-weak_framework,MetalFX" in cmd
-        assert "-framework UniformTypeIdentifiers" in cmd
+        assert "-framework UniformTypeIdentifiers" in cmd and "-framework Metal" in cmd
+        assert "-framework Foundation" in cmd and "-framework QuartzCore" in cmd
     assert "--ios-sdk iphoneos --deployment-target 16.0" in flat
     assert "build_metal_shader.py --sdk iphoneos $in $out" in flat
 

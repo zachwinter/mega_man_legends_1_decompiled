@@ -837,6 +837,7 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
         char why[256];
         PcGpuRendererKind gpu_kind = PC_GPU_RENDERER_SOFT;
         int gpu_scale = GPU_FRONT_DEFAULT_SCALE;
+        int gpu_scale_explicit = 0;
         u32 flicker_mode = PC_FLICKER_OFF;
         const char *presenter = o->presenter[0] ? o->presenter : NULL;
         const char *cfg_gpu = o->player_config != NULL ? o->player_config->gpu_renderer : NULL;
@@ -844,8 +845,16 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
         const char *cfg_flicker = o->player_config != NULL ? o->player_config->fix_flicker : NULL;
 
         gpu_kind = pc_gpu_renderer_select(cfg_gpu, o->gpu_renderer[0] ? o->gpu_renderer : NULL);
-        if (o->gpu_scale != 0) gpu_scale = o->gpu_scale;
-        else if (o->player_config != NULL && o->player_config->gpu_scale != 0) gpu_scale = o->player_config->gpu_scale;
+        if (o->gpu_scale != 0) {
+            gpu_scale = o->gpu_scale;
+            gpu_scale_explicit = 1;
+        } else if (o->player_config != NULL && o->player_config->gpu_scale != 0) {
+            gpu_scale = o->player_config->gpu_scale;
+            gpu_scale_explicit = 1;
+        }
+#ifndef __APPLE__
+        (void)gpu_scale_explicit;
+#endif
         flicker_mode = pc_flicker_select(cfg_flicker, o->fix_flicker[0] ? o->fix_flicker : NULL);
         if (gpu_kind == PC_GPU_RENDERER_METAL) {
             if (!pc_gpu_renderer_supported(gpu_kind)) {
@@ -877,6 +886,16 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
 #endif
 #ifdef __APPLE__
         if (gpu_kind == PC_GPU_RENDERER_METAL) {
+#ifdef PC_IOS
+            if (!gpu_scale_explicit) {
+                PcMetalCaps caps;
+                pc_metal_query_caps(&caps);
+                if (caps.available && caps.default_gpu_scale >= 1 && caps.default_gpu_scale <= GPU_FRONT_SCALE_MAX)
+                    gpu_scale = caps.default_gpu_scale;
+            }
+#else
+            (void)gpu_scale_explicit;
+#endif
             if (!pc_video_uses_metal(f->video)) {
                 fprintf(stderr, "pc_game: gpu_renderer=metal: the Metal presenter is not active; using the software GPU\n");
             } else {
@@ -889,8 +908,10 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
                     PcMetalGpuInfo info;
                     pc_metal_gpu_info(mgpu, &info);
                     f->gpu = mgpu;
-                    fprintf(stderr, "pc_game: gpu_renderer=metal scale=%d requested=%d%s%s policy_max=%d%s%s device=%s\n",
-                            info.scale, info.requested_scale, info.clamp_reason[0] ? " cap=" : "", info.clamp_reason,
+                    fprintf(stderr,
+                            "pc_game: gpu_renderer=metal scale=%d requested=%d default=%d%s%s policy_max=%d%s%s device=%s\n",
+                            info.scale, info.requested_scale, info.default_scale,
+                            info.clamp_reason[0] ? " cap=" : "", info.clamp_reason,
                             info.policy_max_scale, info.policy_reason[0] ? " policy=" : "", info.policy_reason,
                             info.device_name);
                     gpu_front_set_backend(&gpu_backend, mgpu);
@@ -908,10 +929,12 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
                 fprintf(stderr, "pc_game: upscaler=metalfx-temporal needs R2 precise vertices; upscaling disabled\n");
             } else {
                 PcMetalGpuInfo info;
-                pc_metal_gpu_set_temporal_inputs(f->gpu, 1);
-                if (!pc_metal_gpu_get_temporal_inputs(f->gpu)) {
-                    fprintf(stderr, "pc_game: upscaler=metalfx-temporal: cannot allocate the auxiliary temporal texture; "
-                                    "upscaling disabled\n");
+                if (pc_metal_gpu_set_temporal_inputs(f->gpu, 1) != 0 ||
+                    !pc_metal_gpu_get_temporal_inputs(f->gpu)) {
+                    pc_metal_gpu_info(f->gpu, &info);
+                    fprintf(stderr, "pc_game: upscaler=metalfx-temporal: cannot allocate the auxiliary temporal texture%s%s%s; "
+                                    "upscaling disabled\n", info.clamp_reason[0] ? " (" : "",
+                            info.clamp_reason[0] ? info.clamp_reason : "", info.clamp_reason[0] ? ")" : "");
                 } else {
                     f->temporal = (PcTemporalState *)calloc(1, sizeof(*f->temporal));
                     if (f->temporal == NULL) {
@@ -926,8 +949,8 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
                         pc_metal_query_upscaler_caps(&tcaps, PC_UPSCALER_METALFX_TEMPORAL,
                                                      pc_video_upscaler_quality(f->video));
                         trm = tcaps.metalfx_temporal_reactive;
-                        fprintf(stderr, "pc_game: upscaler=metalfx-temporal temporal=1 reactive_mask=%d gpu_scale=%d\n",
-                                trm, info.scale);
+                        fprintf(stderr, "pc_game: upscaler=metalfx-temporal temporal=1 reactive_mask=%d gpu_scale=%d%s%s\n",
+                                trm, info.scale, info.clamp_reason[0] ? " cap=" : "", info.clamp_reason);
                         ok = 1;
                     }
                 }

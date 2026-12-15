@@ -1,9 +1,10 @@
-# Building and running on iOS (issues #25, #26 and #27)
+# Building and running on iOS (issues #25-#28)
 
 This guide covers the iOS port bring-up: an arm64 iOS build of the C/Objective-C++ game core, runtime, Metal
 presenter/R1 renderer and support libraries, a minimal `Mega Man Legends.app` bundle, the sandbox runtime, and the
-first-run disc-image import/onboarding screen (issue #27). It also describes the iphoneos device slice compile and
-link check. Playing/importing your own disc image as a user is covered in [Playing on iPhone and iPad](playing-iphone.md).
+first-run disc-image import/onboarding screen (issue #27), and the iOS Metal renderer/upscaler bring-up and
+iPhone/iPad scale policy (issue #28). It also describes the iphoneos device slice compile and link check.
+Playing/importing your own disc image as a user is covered in [Playing on iPhone and iPad](playing-iphone.md).
 
 **This repository contains no game data, disc image or assets, and no signing certificates, teams or provisioning
 profiles.** You need your own NTSC-U *Mega Man Legends* disc image (SLUS-00603) for the Simulator smoke; keep it
@@ -22,6 +23,25 @@ imported or configured.
 - `tools/pc/build_metal_shader.py --sdk iphonesimulator|iphoneos` precompiles `presenter.metallib`,
   `upscaler.metallib` and `gpu.metallib` with `ios-metal2.3` and min iOS 16.0; the runtime MSL source fallback is
   still present when the Metal command-line toolchain is absent.
+- **Metal renderer/upscaler bring-up (issue #28):** the Metal presenter, R1/R2 Metal GPU renderer, MetalFX
+  Temporal inputs and FSR 1 passes compile for both iOS slices. `metal_presenter.mm` compiles MetalFX only where
+  `<MetalFX/MetalFX.h>` exists and is not the Simulator (`TARGET_OS_OSX || (TARGET_OS_IPHONE &&
+  !TARGET_OS_SIMULATOR)`): the iphoneos slice weak-links `MetalFX`, the Simulator slice neither compiles nor links
+  it. Availability is queried with `@available(iOS 16.0, macOS 13.0, *)`, `supportsDevice:` and
+  `@available(iOS 17.4, macOS 14.4, *)` for the reactive mask; unsupported OS/device entries stay listed and
+  greyed with their reason (on Simulator: `MetalFX is not available in the iOS Simulator build (needs a physical
+  iPhone/iPad)`). FSR 1 is the project's own MSL pass. Both the presenter and R1 renderers embed exact copies of
+  `presenter.metal`/`upscaler.metal`/`gpu.metal` as runtime MSL fallbacks, and all three precompiled `.metallib`
+  files are copied into the app bundle.
+- **iPhone/iPad scale and memory policy (issue #28):** `src/pc/gpu/cap_policy.{c,h}` adds iOS-aware R1 caps from
+  `recommendedMaxWorkingSetSize`, `NSProcessInfo.physicalMemory`, GPU family and thermal/Low-Power state. Desktop
+  keeps its 8x cap, default 4x and existing budgets unchanged; iPhone defaults to 2x (max 4x), iPad to 3x (max 6x),
+  with working-set/device-memory budgets capped at 256/384 MiB; pre-Apple7/unknown GPUs cap at 3x/4x with an 8K
+  texture limit. Low Power Mode or serious/critical thermal pressure lowers the caps/budgets, iOS creation budgets
+  the RGBA16Float R2/temporal auxiliary texture too (20 bytes per scaled pixel instead of 12 for color/raw/depth),
+  and a failed VRAM or temporal-aux allocation retries down to 1x with the clamp reason logged. Startup logs
+  `gpu_renderer=metal scale=... requested=... default=... [cap=...] policy_max=... [policy=...]` and the video line
+  includes `default_gpu_scale`/`scale_reason`.
 - `tools/pc/ios_app.py` writes the flat iOS app bundle (`Info.plist`, `PkgInfo`, `pc_game`, and any non-empty
   `.metallib` files), validates it, and ad-hoc signs with `codesign` when available. The Info.plist uses
   `PC_APP_ID`/`PC_APP_NAME` from `src/pc/sdl/app_identity.h`, minimum iOS 16.0, arm64, iPhone + iPad device
@@ -50,7 +70,7 @@ imported or configured.
   `MML_IOS_ARGS`, `MML_IOS_PRESENTER`, `MML_IOS_GPU_RENDERER`, `MML_IOS_UPSCALER`, `MML_IOS_UPSCALE_QUALITY`,
   `MML_IOS_SCALE`, `MML_IOS_CARD1` and `MML_IOS_CARD1_SCRATCH`.
 - **Verified on this host (Apple M1 Max, Xcode 27.2, iPhoneSimulator 27.2 SDK, iOS 26.5 iPhone 17 Pro
-  Simulator, issues #25-#27):** both SDK slices configure, build and link; the Simulator app launches, opens a
+  Simulator, issues #25-#28):** both SDK slices configure, build and link; the Simulator app launches, opens a
   UIKit SDL3 window (`video=uikit`) with the Metal presenter (`presenter=metal`, device `Apple iOS simulator GPU`),
   reaches the game's title state (`stage 1`, window `0x14` at pass 142) and renders the opening/title sequence in
   landscape. A fresh container shows the onboarding screen; importing a local `MML.cue`+`MML.bin` through
@@ -61,13 +81,19 @@ imported or configured.
   rejected (`cannot open this CHD file`) with config and current image unchanged; removing the configured image
   shows onboarding with `The saved disc image could not be used: file not found`. The Simulator Files picker button
   itself is a manual tap (simctl has no UI tap injection; documented below). The device `iphoneos` slice is
-  compile/link-checked only (not installed on a physical device).
-- **Known Simulator limits documented by this spike:** the Simulator SDK has no `MetalFX.framework`, so the
-  Simulator build compiles without MetalFX (`PC_METALFX=0`) and reports it unavailable; the iphoneos slice links
-  it weakly and compiles the MetalFX code. The Simulator Metal device rejects framebuffer-fetch shaders
-  (`[[color(0)]]` render-target reads: `reading from a rendertarget is not supported`), so the R1 GPU renderer
-  falls back to the software GPU; the picture is still presented through the Metal presenter and the Simulator
-  smoke reaches the title. The R1 renderer on a physical iOS device has not been run here.
+  compile/link-checked only (not installed on a physical device). Issue #28 re-verified both slices configure/build/
+  link with weak `MetalFX` on iphoneos and no MetalFX link on iphonesimulator, all three `.metallib` files build
+  for both SDKs and are embedded in the bundles, and a bounded 600-pass Simulator title smoke (log below) reaches
+  `stage=1 window=0x14` through the Metal presenter + software GPU with the explicit Simulator fallback line.
+- **Known Simulator limits (issue #28):** the Simulator SDK has no `MetalFX.framework`, so the Simulator build
+  compiles without MetalFX (`PC_METALFX=0`) and reports it unavailable with the Simulator-specific reason; the
+  iphoneos slice links it weakly and compiles the MetalFX code. The Simulator Metal backend rejects framebuffer
+  fetch (`[[color(0)]]` render-target reads: `reading from a rendertarget is not supported`), which the R1
+  primitive shader needs for mask/blend/dither read-modify-write. `metal_gpu.mm` therefore rejects R1 on
+  `TARGET_OS_SIMULATOR` with the clear reason `the iOS Simulator does not support Metal framebuffer fetch
+  ([[color(0)]]); R1 needs a physical iPhone/iPad` and the front end falls back to the software GPU; the picture
+  is still presented through the Metal presenter and the Simulator smoke reaches the title. R1 on a physical iOS
+  device has not been run on this host; see the #30 device checklist below.
 - **Verified desktop:** the shared C/Objective-C++ changes keep the macOS build path unchanged; run
   `PC_JOBS=2 make mac` and the targeted pytest suite (below) after touching shared code.
 
@@ -235,8 +261,8 @@ Expected startup lines include:
 ```text
 pc_game: ios disc: configured image valid: .../Documents/Mega Man Legends PC/import/current/MML.cue
 pc_game: ios args: pc_game --play --presenter metal --gpu-renderer metal --frames 600 ...
-pc_game: video=uikit presenter=metal device=Apple iOS simulator GPU family=common arch=arm64 gpu=apple ... max_gpu_scale=6
-pc_game: gpu_renderer=metal unavailable: ... reading from a rendertarget is not supported; using the software GPU
+pc_game: video=uikit presenter=metal device=Apple iOS simulator GPU family=common arch=arm64 gpu=apple metal_fx_spatial=0 metal_fx_temporal=0 metal_fx_temporal_reactive=0 max_gpu_scale=3 default_gpu_scale=2 scale_reason=iOS Simulator conservative cap
+pc_game: gpu_renderer=metal unavailable: the iOS Simulator does not support Metal framebuffer fetch ([[color(0)]]); R1 needs a physical iPhone/iPad; using the software GPU
 ```
 
 The process reaches the title state and renders the opening sequence; to bound a manual capture, take a screenshot
@@ -249,15 +275,21 @@ bundle built before this change can be rebuilt with `tools/pc/ios_app.py`.
 
 ## iOS-specific code guards
 
-- `src/pc/gpu/metal/metal_presenter.mm`: include `<TargetConditionals.h>`; MetalFX is imported and enabled only
-  when `TARGET_OS_OSX || (TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR)` (`PC_METALFX`), since Xcode 27's
-  iPhoneSimulator SDK lacks `MetalFX/MetalFX.h` and the framework. Availability checks use
-  `@available(iOS 16.0, macOS 13.0, *)` (and `iOS 17.4`/`macOS 14.4` for the reactive mask). `MTLGPUFamilyMac2` is
+- `src/pc/gpu/metal/metal_presenter.mm`: includes `<TargetConditionals.h>` and (on iOS) UIKit; MetalFX is imported
+  and enabled only when `TARGET_OS_OSX || (TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR)` and
+  `__has_include(<MetalFX/MetalFX.h>)` (`PC_METALFX`), since Xcode 27's iPhoneSimulator SDK lacks
+  `MetalFX/MetalFX.h` and the framework. Availability checks use `@available(iOS 16.0, macOS 13.0, *)` (and
+  `iOS 17.4`/`macOS 14.4` for the reactive mask); the caps probe greys Simulator MetalFX with its own reason,
+  fills platform/form-factor/GPU-family/device-memory/thermal/low-power fields from UIKit/NSProcessInfo, and
+  `set_upscaler` re-checks availability so switching to a greyed entry fails with the reason. `MTLGPUFamilyMac2` is
   macOS-only; `MTLGPUFamilyMetal4` is compiled only where the SDK declares it (macOS and iphoneos; not the
   simulator SDK).
 - `src/pc/gpu/metal/metal_gpu.mm`: on iOS (`TARGET_OS_IPHONE`) the depth attachment uses
-  `MTLStorageModePrivate` (the tile-based GPU/Simulator rejects `MTLStorageModeShared` for depth textures); the
-  depth readback used by tests blits to a shared buffer instead of calling `getBytes:` on the private texture.
+  `MTLStorageModePrivate` (the tile-based GPU/Simulator rejects `MTLStorageModeShared` for depth textures) and
+  device-info fills the same iOS policy fields; R1 is rejected on `TARGET_OS_SIMULATOR` with the framebuffer-fetch
+  reason, and `set_temporal_inputs` retries at lower scale if the RGBA16Float auxiliary texture does not fit (it
+  also looks for `gpu.metallib` in the app bundle like the presenter's SDL base-path lookup). The depth readback
+  used by tests blits to a shared buffer instead of calling `getBytes:` on the private texture.
 - `tools/pc/configure_pc.py`: iOS architecture flags (`--platform ios`, `--ios-sdk`, `--metadata` snapshot),
   UIKit/Metal/Foundation/QuartzCore/AVFoundation/UniformTypeIdentifiers frameworks, weak MetalFX only on iphoneos,
   C/ObjC++ rules, Mach-O arena validation (`tools/pc/macho_arena.py` passes for both slices), no desktop
@@ -279,7 +311,12 @@ bundle built before this change can be rebuilt with `tools/pc/ios_app.py`.
   `src/pc/runtime/app_lifecycle.{c,h}` is the pure-C lifecycle state machine, `src/pc/card/card_path.c` the testable
   default card path rule, and `src/pc/sdl/{video,audio}.c` + `src/pc/gpu/metal/metal_presenter.mm` add the
   pause/resume/low-memory hooks.
-- `src/pc/gpu/cap_policy.c`: MetalFX reason text now names macOS 13 / iOS 16.
+- `src/pc/gpu/cap_policy.{c,h}`: iOS-aware scale/default/budget policy (iPhone/iPad/old GPU/low-memory/thermal/low
+  power/Simulator), `20`-byte temporal-aux budget, `PcGpuScalePolicy.default_scale`, iOS Simulator MetalFX greying
+  with its reason; desktop policy values unchanged.
+- `src/pc/game/frontend.c` + `src/pc/sdl/video.c`: on iOS an unset `gpu_scale` uses the device policy default
+  (2 phone / 3 iPad, desktop stays 4), the effective scale/default/cap/policy and `default_gpu_scale`/`scale_reason`
+  are logged, and temporal-aux allocation failure logs the clamp reason before disabling MetalFX Temporal.
 - `src/pc/game/pc_main.c`: `#include <SDL3/SDL_main.h>` and synthesized iOS arguments under `#ifdef PC_IOS`; the
   SDL3 iOS app delegate/scene entry (`SDL_main`/`SDL_RunApp`) is linked. Coroutines/ucontext and the Mach-O arena
   layout work on the Simulator and device slices (verified by the Simulator runs and the post-link arena check).
@@ -287,14 +324,16 @@ bundle built before this change can be rebuilt with `tools/pc/ios_app.py`.
 ## Verification and tests
 
 Targeted unit tests (no disc, no data; include `test_pc_ios.py` for the bundle writer/file-sharing keys, Metal
-shader SDK flags, the iOS card-path rule, the pure-C lifecycle state machine and the pure-C import plan/path/state/
-config/copy/swap flow, plus the iOS path tests in `test_pc_user.py` and the audio suspend/resume checks in
-`test_pc_sdl_macos.py`):
+shader SDK flags, iOS shader compilation/runtime-fallback source sync and iOS ObjC++ compile checks, the iOS
+card-path rule, the pure-C lifecycle state machine and the pure-C import plan/path/state/config/copy/swap flow;
+`test_pc_cap_policy.py` for the mocked iPhone/iPad/old-GPU/low-memory/thermal/Simulator scale and MetalFX policies;
+plus the desktop Metal/GPU/presenter/temporal suites):
 
 ```sh
 .venv/bin/python -m pytest -q \
   tests/test_pc_build_macos.py tests/test_configure_pc.py tests/test_pc_macos_app.py \
-  tests/test_pc_cap_policy.py tests/test_pc_ios.py
+  tests/test_pc_cap_policy.py tests/test_pc_ios.py tests/test_pc_metal_macos.py \
+  tests/test_pc_gpu_metal.py tests/test_pc_presenter.py tests/test_pc_temporal.py
 ```
 
 The Simulator smoke and device compile/link commands above are the end-to-end checks. `PC_JOBS=2 make mac`
@@ -413,15 +452,49 @@ device frames continuing after resume. Config/card persistence can be checked by
 `Documents/import/`); `simctl uninstall` + `install` + copying `Documents` into the new container preserves the same
 card bytes.
 
+## Device validation checklist (issue #30)
+
+No physical iPhone/iPad is attached to the #28 host, so the following remain device-only validation rather than
+claimed results. Build/sign the `iphoneos` bundle with your own development team/provisioning profile (no certs or
+teams are committed), install it, import your own disc through onboarding/Files, and check:
+
+1. **Startup/renderer:** log shows `video=uikit presenter=metal`, the device name/GPU family and
+   `metal_fx_spatial`/`metal_fx_temporal` per device, and `pc_game: gpu_renderer=metal scale=... requested=...
+   default=2 [cap=...] policy_max=4 policy=iOS iPhone conservative cap ...` (iPad default 3 / max 6; old GPU 3/4
+   with an 8K texture cap). No `gpu_renderer=metal unavailable` fallback line; `fsr1` and `off` both present the
+   title in landscape.
+2. **R1 parity and seams:** title, opening, menus and first-stage gameplay have no seams/regressions on tiled
+   rectangles, scaled VRAM edges, 24-bit display modes, semi-transparent sprites (ABR 0-3), mask bit set/check and
+   dithered Gouraud fills; compare against `MML_IOS_GPU_RENDERER=soft` and record any device-only differences.
+3. **Upscalers:** FSR 1 over both the software picture and R1 (`MML_IOS_UPSCALER=fsr1`) shows no seams/artifacts;
+   `MML_IOS_UPSCALER=metalfx-spatial` and `metalfx-temporal` are either available and render correctly (including
+   reactive-mask availability on iOS 17.4+, `temporal=1 reactive_mask=1`) or greyed cleanly with the logged OS/
+   device reason; FSR 2.3/3.1 and DLSS remain greyed; unsupported selections never crash.
+4. **R2/P5:** precise vertices/jitter and flicker options (`MML_IOS_ARGS='--fix-flicker on|f1|f2'`) behave like
+   desktop (depth/motion inputs, F1 near clipping, F2 depth-tested opaque 3D vs painter semi/2D), with option-off
+   close to software output.
+5. **Memory/thermal/lifecycle:** Low Power Mode and sustained play reduce/keep the logged scale without OOM or
+   jetsam; background/foreground, interruption and memory warnings preserve the renderer and resume cleanly;
+   orientation changes/resizes rebuild drawables and attachments; FSR/MetalFX targets plus R1/R2 depth/aux fit
+   the logged budgets on the device's screen size/scale.
+6. **Simulator regression:** on Simulator, R1 still logs the explicit framebuffer-fetch fallback reason, runs the
+   software GPU through the Metal presenter to the title, and MetalFX Spatial/Temporal remain greyed with the
+   Simulator reason.
+
 ## Known gaps / remaining for #28-#30
 
 - **Physical device run and signing:** the iphoneos slice compiles/links and ad-hoc signs a bundle, but has not
   been installed/run on real hardware; a development team, provisioning profile and device signing are deferred,
-  and no certs/teams are committed.
+  and no certs/teams are committed. All device rows in the checklist above (R1/R2 framebuffer fetch, shared-storage
+  targets, Depth32Float, MetalFX Spatial/Temporal/reactive mask, real memory/thermal behavior) remain for #30.
 - **R1 GPU renderer on Simulator:** blocked by the Simulator Metal backend rejecting framebuffer fetch
-  (`[[color(0)]]` render-target reads) at pipeline creation. The software GPU path with the Metal presenter is
-  proven; a non-framebuffer-fetch R1 shader path or a device test is follow-up work. MetalFX is not in the
-  Simulator SDK and is compile-disabled there; iphoneos compiles/links it weakly but it is untested on device.
+  (`[[color(0)]]` render-target reads) at pipeline creation. R1 performs mask-bit checks/sets, semi-transparency
+  blending, dithering and 5-bit quantization as read-modify-write against the color attachment, so a clean
+  non-framebuffer-fetch variant would need a ping-pong/render-target-copy path for every primitive and was not
+  adopted for #28 (it would risk device R1; it remains follow-up if Simulator R1 is wanted). The software GPU
+  path with the Metal presenter is proven and the Simulator now refuses R1 with an explicit reason. MetalFX is not
+  in the Simulator SDK and is compile-disabled there with a Simulator-specific grey reason; iphoneos compiles/links
+  it weakly and it is untested on device.
 - **iOS front end follow-ups:** first-run onboarding, Files document-picker import (`.chd`, `.cue`+`.bin`, single
   `.bin`), validation/rejection, config persistence, relaunch skip and the three-finger replace menu are implemented
   and tested (#27), and config/cards/import live in the container sandbox. Remaining: app icon asset/launch

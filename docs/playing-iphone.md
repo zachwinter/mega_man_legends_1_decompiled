@@ -100,6 +100,46 @@ audio and binding settings. A relative `disc=`/`card1=`/`card2_path=` resolves b
 scratch/metadata is under `Library/Application Support/Mega Man Legends PC`. See
 [Building and running on iOS](building-ios.md) for the lifecycle, audio session and card persistence details.
 
+## Graphics, renderer and upscaling
+
+On a physical iPhone/iPad the app defaults to the native **Metal presenter + R1 Metal GPU renderer**
+(`--presenter metal --gpu-renderer metal`), with a conservative device-scaled VRAM factor and the software GPU kept
+as the 1x authority/fallback. You can override the renderer with `MML_IOS_GPU_RENDERER=soft` or `metal` and the
+R1 scale with `[display] gpu_scale=1..8` (or `MML_IOS_ARGS='--gpu-scale N'`; `MML_IOS_SCALE` is the window
+`--scale`, not the GPU scale). `gpu_scale=0`/unset uses the device policy default and startup logs the effective
+scale and why it was clamped.
+
+| Device | Default R1 scale | Max R1 scale | Texture cap | Target budget for R1 targets |
+|---|---|---|---|---|
+| iPhone (modern Apple GPU) | 2x | 4x | 16384 | min(working set/8, RAM/8, 256 MiB) |
+| iPad (modern Apple GPU) | 3x | 6x | 16384 | min(working set/6, RAM/6, 384 MiB) |
+| Old/pre-Apple7 GPU or unknown | 2x | 3x (iPhone) / 4x (iPad) | 8192 | capped at 192 / 256 MiB |
+| iOS Simulator | 2x | 3x | 8192 | 192 MiB (R1 itself falls back to software; see below) |
+
+The target accounting includes color + raw + depth (`12` bytes/scaled pixel) and reserves the R2/MetalFX Temporal
+auxiliary RGBA16Float texture (`20` bytes total). Low Power Mode or serious/critical thermal pressure lowers the
+default/max scale and budget and appends the reason in the startup log. If a VRAM or auxiliary allocation fails the
+renderer retries at a lower scale down to 1x (logging the clamp reason) or falls back to the software GPU.
+
+**Upscalers:**
+
+- **Off** (default): the Metal presenter draws the R1/software picture with the configured fit/filter.
+- **FSR 1** (`fsr1`): our MSL EASU+RCAS pass over either the software picture or R1 at output resolution; works on
+  both Simulator (software GPU picture) and device.
+- **MetalFX Spatial / Temporal** (`metalfx-spatial`, `metalfx-temporal`): available only on iOS 16+ physical
+  devices whose GPU passes `supportsDevice:` (Temporal's reactive mask needs iOS 17.4+); unsupported OS, GPU or
+  MetalFX entries remain listed and greyed with the reason. The iOS Simulator SDK has no `MetalFX.framework`, so
+  Simulator builds compile without MetalFX and grey Spatial/Temporal with
+  `MetalFX is not available in the iOS Simulator build (needs a physical iPhone/iPad)`.
+- **FSR 2.3 / 3.1 and all DLSS entries** are always greyed (no Metal/AMD backend on Apple platforms; no NVIDIA
+  hardware/driver).
+
+**Known Simulator limitation:** the Simulator Metal backend rejects framebuffer-fetch shaders (`[[color(0)]]`
+render-target reads), which R1 needs for mask/blend/dither read-modify-write. The Simulator build therefore logs
+`the iOS Simulator does not support Metal framebuffer fetch ([[color(0)]]); R1 needs a physical iPhone/iPad` and
+uses the software GPU through the Metal presenter. R1 and MetalFX device behavior is validated on hardware in
+issue #30; see the device checklist in [Building and running on iOS](building-ios.md).
+
 ## Developer / Simulator notes
 
 The iOS app has no command line. `pc_main.c` still synthesizes the player arguments and keeps these environment
@@ -112,7 +152,7 @@ overrides for smoke tests and local checks (pass them through `SIMCTL_CHILD_*` w
 | `MML_IOS_HEADLESS=1` | headless smoke (`--headless --no-audio`), bypasses onboarding (the old `Documents/MML.cue` fallback scan still applies only in this mode) |
 | `MML_IOS_FRAMES=N` | exit after N game passes |
 | `MML_IOS_ARGS` | extra player arguments (an explicit `--cue`/`--chd` also bypasses onboarding) |
-| `MML_IOS_PRESENTER`, `MML_IOS_GPU_RENDERER`, `MML_IOS_UPSCALER`, `MML_IOS_UPSCALE_QUALITY`, `MML_IOS_SCALE`, `MML_IOS_CARD1`, `MML_IOS_CARD1_SCRATCH` | as in `docs/building-ios.md` |
+| `MML_IOS_PRESENTER`, `MML_IOS_GPU_RENDERER`, `MML_IOS_UPSCALER`, `MML_IOS_UPSCALE_QUALITY`, `MML_IOS_SCALE`, `MML_IOS_CARD1`, `MML_IOS_CARD1_SCRATCH` | as in `docs/building-ios.md`; `MML_IOS_SCALE` is the window `--scale`, while the R1 GPU scale is `--gpu-scale N` in `MML_IOS_ARGS` or `gpu_scale=` in `config.ini` (0/unset uses the device default 2 on iPhone, 3 on iPad) |
 
 `simctl` has no UI tap injection, so the Files picker itself is a manual step (tap **Import Disc Image…**, choose
 a file, confirm the game reaches the title). The import backend, config persistence, relaunch skip, replacement and
