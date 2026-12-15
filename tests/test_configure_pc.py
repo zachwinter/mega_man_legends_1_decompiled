@@ -148,7 +148,7 @@ TREE = ["src/main/game.c", "src/main/game_80014AC0.c", "src/ovl/st05/text.c", "s
         "src/pc/gte/gte.c", "src/pc/gtetest/gtetest.c", "src/pc/gtetest/replay.c",
         "src/pc/cd/cd_image.c", "src/pc/cd/cd_drive.c", "src/pc/psyq/libcd.c", "src/pc/cdtest/cdtest.c",
         "src/pc/cdcheck/cdcheck.c", "src/pc/cd/xa.c", "src/pc/xatest/xatest.c", "src/pc/xacheck/xacheck.c",
-        "src/pc/xaplay/xaplay.c", "src/pc/runtime/clock.c", "src/pc/runtime/pad.c", "src/pc/psyq/libetc.c",
+        "src/pc/xaplay/xaplay.c", "src/pc/runtime/clock.c", "src/pc/runtime/pad.c", "src/pc/runtime/touch_pad.c", "src/pc/psyq/libetc.c",
         "src/pc/psyq/libapi.c", "src/pc/sdl/pad_sdl.c", "src/pc/padtest/padtest.c", "src/pc/padinput/padinput.c",
         "src/pc/data/chunk.c", "src/pc/data/datawalk.c", "src/pc/datatest/datatest.c", "src/pc/datacheck/datacheck.c",
         "src/pc/santest/santest.c", "src/pc/runtime/coro.c", "src/pc/psyq/libkernel.c", "src/pc/threadtest/threadtest.c",
@@ -204,7 +204,7 @@ def test_sources_are_split_into_game_runtime_and_selftest(tmp_path):
                        "src/pc/psyq/libetc.c", "src/pc/psyq/libgpu.c", "src/pc/psyq/libgte.c", "src/pc/psyq/libkernel.c", "src/pc/psyq/libsnd.c", "src/pc/psyq/libspu.c", "src/pc/psyq/libsys.c",
                        "src/pc/runtime/clock.c",
                        "src/pc/runtime/coro.c", "src/pc/runtime/missing.c", "src/pc/runtime/pad.c", "src/pc/runtime/ps1ram.c",
-                       "src/pc/runtime/r4.c", "src/pc/spu/adpcm.c", "src/pc/spu/adsr.c", "src/pc/spu/mix.c", "src/pc/spu/reverb.c", "src/pc/spu/spu_ram.c",
+                       "src/pc/runtime/r4.c", "src/pc/runtime/touch_pad.c", "src/pc/spu/adpcm.c", "src/pc/spu/adsr.c", "src/pc/spu/mix.c", "src/pc/spu/reverb.c", "src/pc/spu/spu_ram.c",
                        "src/pc/spu/voice.c"]
     assert libgtetest == ["src/pc/libgtetest/libgtetest.c"] and "src/pc/libgtetest/libgtetest.c" not in runtime
     assert sndtest == ["src/pc/sndtest/sndtest.c"] and "src/pc/sndtest/sndtest.c" not in runtime
@@ -295,6 +295,7 @@ def test_archives_hold_the_right_objects(tmp_path):
         "build/pc/obj/src/pc/runtime/pad.o",
         "build/pc/obj/src/pc/runtime/ps1ram.o",
         "build/pc/obj/src/pc/runtime/r4.o",
+        "build/pc/obj/src/pc/runtime/touch_pad.o",
         "build/pc/obj/src/pc/spu/adpcm.o",
         "build/pc/obj/src/pc/spu/adsr.o",
         "build/pc/obj/src/pc/spu/mix.o",
@@ -881,8 +882,8 @@ def test_ninja_accepts_the_file_and_plans_every_object(tmp_path):
     (bd / "build.ninja").write_text(text.replace("  pool = console\n", ""))
     r = subprocess.run(["ninja", "-n", "-f", "build/pc/build.ninja"], cwd=tmp_path, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr + r.stdout
-    # 69 = 67 + the release pc_game's own 2 objects (m7-relpath1: obj-release/, -DPC_RELEASE) and the new cap_policy.c
-    assert r.stdout.count("CC ") == 69 and "OVL st05" in r.stdout and "CLOSURE" in r.stdout and "LINK build/pc/pc_game" in r.stdout and "LINK build/pc/release/pc_game" in r.stdout and "LINK build/pc/pc_selftest" in r.stdout and "SDL3" in r.stdout
+    # 70 = 67 + the release pc_game's own 2 objects (m7-relpath1: obj-release/, -DPC_RELEASE), cap_policy.c and touch_pad.c
+    assert r.stdout.count("CC ") == 70 and "OVL st05" in r.stdout and "CLOSURE" in r.stdout and "LINK build/pc/pc_game" in r.stdout and "LINK build/pc/release/pc_game" in r.stdout and "LINK build/pc/pc_selftest" in r.stdout and "SDL3" in r.stdout
     assert "LINK build/pc/pc_gputest" in r.stdout and "LINK build/pc/pc_gpusoft" in r.stdout
     assert "LINK build/pc/pc_gtetest" in r.stdout
 

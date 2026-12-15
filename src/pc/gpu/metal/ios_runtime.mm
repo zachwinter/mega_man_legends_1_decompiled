@@ -9,7 +9,11 @@
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+#include <SDL3/SDL.h>
+
 #include "ios_runtime.h"
+#include "pad_sdl.h"
+#include "touch_pad.h"
 #include "../game/user_import.h"
 #include "../game/user_paths.h"
 
@@ -1159,6 +1163,287 @@ int pc_ios_first_run(const char *config_path, const char *documents) {
                 return ios_onboarding_result == 0 ? 0 : -1;
             }
         }
+    }
+}
+
+
+/* ---- Touch controls overlay and haptics (issue #29) ---- */
+
+static UIBezierPath *pc_touch_triangle_path(CGFloat cx, CGFloat cy, CGFloat size, int dir) {
+    UIBezierPath *path = [UIBezierPath bezierPath];
+
+    switch (dir) {
+        case 0: /* up */
+            [path moveToPoint:CGPointMake(cx, cy - size)];
+            [path addLineToPoint:CGPointMake(cx + size, cy + size * 0.75)];
+            [path addLineToPoint:CGPointMake(cx - size, cy + size * 0.75)];
+            break;
+        case 1: /* down */
+            [path moveToPoint:CGPointMake(cx, cy + size)];
+            [path addLineToPoint:CGPointMake(cx + size, cy - size * 0.75)];
+            [path addLineToPoint:CGPointMake(cx - size, cy - size * 0.75)];
+            break;
+        case 2: /* left */
+            [path moveToPoint:CGPointMake(cx - size, cy)];
+            [path addLineToPoint:CGPointMake(cx + size * 0.75, cy + size)];
+            [path addLineToPoint:CGPointMake(cx + size * 0.75, cy - size)];
+            break;
+        default: /* right */
+            [path moveToPoint:CGPointMake(cx + size, cy)];
+            [path addLineToPoint:CGPointMake(cx - size * 0.75, cy + size)];
+            [path addLineToPoint:CGPointMake(cx - size * 0.75, cy - size)];
+            break;
+    }
+    [path closePath];
+    return path;
+}
+
+@interface PcIosTouchOverlayView : UIView
+@end
+
+@implementation PcIosTouchOverlayView
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    (void)point;
+    (void)event;
+    return NO;    /* never consume touches: SDL's view underneath receives the multi-touch events */
+}
+
+- (void)drawRect:(CGRect)rect {
+    PcTouchConfig cfg;
+    PcTouchLayout layout;
+    PcTouchSnapshot snap;
+    CGFloat W, H;
+    int target;
+
+    (void)rect;
+    if (!pc_pad_sdl_touch_state(&cfg, &layout, &snap) || !cfg.enabled) {
+        return;
+    }
+    W = self.bounds.size.width;
+    H = self.bounds.size.height;
+    if (W <= 0.0 || H <= 0.0) {
+        return;
+    }
+    for (target = 1; target < PC_TOUCH_TARGET_COUNT; target++) {
+        PcTouchRegion r = layout.region[target];
+        CGFloat cx, cy, radius;
+        BOOL down, active;
+        UIBezierPath *circle;
+        UIColor *fill;
+        NSString *label = nil;
+        CGFloat label_scale = 0.62;
+
+        if (!r.present || target == PC_TOUCH_TARGET_CAMERA) {
+            continue;
+        }
+        cx = (CGFloat)r.cx * W;
+        cy = (CGFloat)r.cy * H;
+        radius = ((CGFloat)r.rx * W + (CGFloat)r.ry * H) * 0.5;
+        if (radius < 4.0) {
+            continue;
+        }
+        active = (snap.active_targets & PC_TOUCH_TARGET_BIT(target)) != 0;
+        if (target == PC_TOUCH_TARGET_DPAD || target == PC_TOUCH_TARGET_ANALOG) {
+            UIBezierPath *base = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - radius, cy - radius, radius * 2.0, radius * 2.0)];
+
+            [[UIColor colorWithWhite:1.0 alpha:active ? 0.18 : 0.10] setFill];
+            [base fill];
+            [[UIColor colorWithWhite:1.0 alpha:active ? 0.85 : 0.45] setStroke];
+            base.lineWidth = 1.5;
+            [base stroke];
+            if (target == PC_TOUCH_TARGET_ANALOG) {
+                CGFloat kx = cx + (CGFloat)snap.stick_x * radius * 0.38;
+                CGFloat ky = cy + (CGFloat)snap.stick_y * radius * 0.38;
+                UIBezierPath *knob = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(kx - radius * 0.36, ky - radius * 0.36,
+                                                                                     radius * 0.72, radius * 0.72)];
+
+                [[UIColor colorWithWhite:1.0 alpha:active ? 0.55 : 0.28] setFill];
+                [knob fill];
+                [[UIColor colorWithWhite:1.0 alpha:0.75] setStroke];
+                knob.lineWidth = 1.5;
+                [knob stroke];
+                for (int d = 0; d < 4; d++) {
+                    CGFloat ax = cx + (d == 2 ? -radius * 0.72 : d == 3 ? radius * 0.72 : 0.0);
+                    CGFloat ay = cy + (d == 0 ? -radius * 0.72 : d == 1 ? radius * 0.72 : 0.0);
+                    UIBezierPath *arrow = pc_touch_triangle_path(ax, ay, radius * 0.11, d);
+
+                    [[UIColor colorWithWhite:1.0 alpha:0.45] setFill];
+                    [arrow fill];
+                }
+            } else {
+                static const int dirs[4] = {0, 1, 2, 3};
+                static const unsigned bits[4] = {PC_PAD_UP, PC_PAD_DOWN, PC_PAD_LEFT, PC_PAD_RIGHT};
+
+                for (int d = 0; d < 4; d++) {
+                    CGFloat ax = cx + (dirs[d] == 2 ? -radius * 0.46 : dirs[d] == 3 ? radius * 0.46 : 0.0);
+                    CGFloat ay = cy + (dirs[d] == 0 ? -radius * 0.46 : dirs[d] == 1 ? radius * 0.46 : 0.0);
+                    BOOL on = (snap.mask & bits[d]) != 0;
+                    UIBezierPath *arrow = pc_touch_triangle_path(ax, ay, radius * 0.22, dirs[d]);
+
+                    [[UIColor colorWithWhite:1.0 alpha:on ? 0.98 : 0.42] setFill];
+                    [arrow fill];
+                }
+            }
+            continue;
+        }
+        down = (snap.mask & (target == PC_TOUCH_TARGET_CROSS ? PC_PAD_CROSS :
+                             target == PC_TOUCH_TARGET_CIRCLE ? PC_PAD_CIRCLE :
+                             target == PC_TOUCH_TARGET_SQUARE ? PC_PAD_SQUARE :
+                             target == PC_TOUCH_TARGET_TRIANGLE ? PC_PAD_TRIANGLE :
+                             target == PC_TOUCH_TARGET_L1 ? PC_PAD_L1 :
+                             target == PC_TOUCH_TARGET_L2 ? PC_PAD_L2 :
+                             target == PC_TOUCH_TARGET_R1 ? PC_PAD_R1 :
+                             target == PC_TOUCH_TARGET_R2 ? PC_PAD_R2 :
+                             target == PC_TOUCH_TARGET_START ? PC_PAD_START : PC_PAD_SELECT)) != 0;
+        switch (target) {
+            case PC_TOUCH_TARGET_CROSS:
+                fill = [UIColor colorWithRed:0.20 green:0.62 blue:0.95 alpha:down ? 0.92 : 0.42];
+                label = @"✕";
+                label_scale = 0.85;
+                break;
+            case PC_TOUCH_TARGET_CIRCLE:
+                fill = [UIColor colorWithRed:0.92 green:0.28 blue:0.32 alpha:down ? 0.92 : 0.42];
+                label = @"○";
+                label_scale = 0.90;
+                break;
+            case PC_TOUCH_TARGET_SQUARE:
+                fill = [UIColor colorWithRed:0.86 green:0.42 blue:0.76 alpha:down ? 0.92 : 0.42];
+                label = @"□";
+                label_scale = 0.86;
+                break;
+            case PC_TOUCH_TARGET_TRIANGLE:
+                fill = [UIColor colorWithRed:0.24 green:0.82 blue:0.52 alpha:down ? 0.92 : 0.42];
+                label = @"△";
+                label_scale = 0.86;
+                break;
+            case PC_TOUCH_TARGET_L1:
+                fill = [UIColor colorWithWhite:1.0 alpha:down ? 0.80 : 0.30];
+                label = @"L1";
+                break;
+            case PC_TOUCH_TARGET_L2:
+                fill = [UIColor colorWithWhite:1.0 alpha:down ? 0.80 : 0.30];
+                label = @"L2";
+                break;
+            case PC_TOUCH_TARGET_R1:
+                fill = [UIColor colorWithWhite:1.0 alpha:down ? 0.80 : 0.30];
+                label = @"R1";
+                break;
+            case PC_TOUCH_TARGET_R2:
+                fill = [UIColor colorWithWhite:1.0 alpha:down ? 0.80 : 0.30];
+                label = @"R2";
+                break;
+            case PC_TOUCH_TARGET_START:
+                fill = [UIColor colorWithWhite:1.0 alpha:down ? 0.80 : 0.32];
+                label = @"START";
+                label_scale = 0.38;
+                break;
+            default:
+                fill = [UIColor colorWithWhite:1.0 alpha:down ? 0.80 : 0.32];
+                label = @"SELECT";
+                label_scale = 0.38;
+                break;
+        }
+        circle = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - radius, cy - radius, radius * 2.0, radius * 2.0)];
+        [fill setFill];
+        [circle fill];
+        [[UIColor colorWithWhite:1.0 alpha:down ? 0.98 : (active ? 0.75 : 0.45)] setStroke];
+        circle.lineWidth = down ? 2.0 : 1.5;
+        [circle stroke];
+        if (label != nil) {
+            CGFloat font_size = radius * label_scale;
+            UIFont *font;
+            NSDictionary<NSAttributedStringKey, id> *attrs;
+            CGSize text_size;
+
+            if (font_size < 8.0) font_size = 8.0;
+            font = [UIFont systemFontOfSize:font_size weight:UIFontWeightSemibold];
+            attrs = @{ NSFontAttributeName: font,
+                       NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:down ? 1.0 : 0.85] };
+            text_size = [label sizeWithAttributes:attrs];
+            [label drawAtPoint:CGPointMake(cx - text_size.width * 0.5, cy - text_size.height * 0.5) withAttributes:attrs];
+        }
+    }
+}
+
+@end
+
+static PcIosTouchOverlayView *touch_overlay_view;
+
+void pc_ios_touch_overlay_install(void *sdl_window) {
+    @autoreleasepool {
+        SDL_Window *window;
+        UIWindow *uiwindow;
+        UIViewController *controller;
+        UIView *root;
+        PcIosTouchOverlayView *view;
+
+        if (touch_overlay_view != nil || sdl_window == NULL) {
+            return;
+        }
+        window = (SDL_Window *)sdl_window;
+        uiwindow = (__bridge UIWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+                                                              SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, NULL);
+        controller = uiwindow != nil ? uiwindow.rootViewController : nil;
+        root = controller != nil ? controller.view : nil;
+        if (root == nil) {
+            return;
+        }
+        view = [[PcIosTouchOverlayView alloc] initWithFrame:root.bounds];
+        view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        view.backgroundColor = [UIColor clearColor];
+        view.opaque = NO;
+        view.userInteractionEnabled = NO;
+        view.multipleTouchEnabled = NO;
+        view.accessibilityIdentifier = @"touch-overlay";
+        [root addSubview:view];
+        touch_overlay_view = view;
+        pc_ios_touch_overlay_refresh();
+        fprintf(stderr, "pc_game: ios touch: overlay installed\n");
+    }
+}
+
+void pc_ios_touch_overlay_refresh(void) {
+    PcTouchConfig cfg;
+    PcTouchLayout layout;
+    PcTouchSnapshot snap;
+
+    if (touch_overlay_view == nil) {
+        return;
+    }
+    if (![NSThread isMainThread]) {
+        return;
+    }
+    @autoreleasepool {
+        (void)pc_pad_sdl_touch_state(&cfg, &layout, &snap);
+        touch_overlay_view.hidden = !cfg.enabled;
+        touch_overlay_view.alpha = (CGFloat)cfg.opacity / 100.0;
+        [touch_overlay_view setNeedsDisplay];
+    }
+}
+
+void pc_ios_touch_overlay_remove(void) {
+    @autoreleasepool {
+        if (touch_overlay_view != nil) {
+            [touch_overlay_view removeFromSuperview];
+            [touch_overlay_view release];
+            touch_overlay_view = nil;
+        }
+    }
+}
+
+void pc_ios_haptic_tap(void) {
+    static UIImpactFeedbackGenerator *generator;
+
+    if (![NSThread isMainThread]) {
+        return;
+    }
+    @autoreleasepool {
+        if (generator == nil) {
+            generator = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        }
+        [generator prepare];
+        [generator impactOccurred];
     }
 }
 

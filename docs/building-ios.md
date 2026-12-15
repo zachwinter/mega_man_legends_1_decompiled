@@ -1,4 +1,4 @@
-# Building and running on iOS (issues #25-#28)
+# Building and running on iOS (issues #25-#29)
 
 This guide covers the iOS port bring-up: an arm64 iOS build of the C/Objective-C++ game core, runtime, Metal
 presenter/R1 renderer and support libraries, a minimal `Mega Man Legends.app` bundle, the sandbox runtime, and the
@@ -42,6 +42,18 @@ imported or configured.
   and a failed VRAM or temporal-aux allocation retries down to 1x with the clamp reason logged. Startup logs
   `gpu_renderer=metal scale=... requested=... default=... [cap=...] policy_max=... [policy=...]` and the video line
   includes `default_gpu_scale`/`scale_reason`.
+- **Touch controls and Bluetooth controllers (issue #29):** the on-screen overlay is a native non-interactive UIKit
+  view (`src/pc/gpu/metal/ios_runtime.mm`) above the SDL/Metal view, drawing the pure-C layout of
+  `src/pc/runtime/touch_pad.{c,h}` (d-pad or left analog, Triangle/Square/Circle/Cross, L1/L2/R1/R2, Select/Start,
+  optional horizontal camera drag mapped to L1/R1, safe-area/notch/Dynamic Island insets, 8-way diagonals, deadzone,
+  multitouch finger capture, opacity/scale/lefty/haptic). SDL finger events in `src/pc/sdl/pad_sdl.c` feed the same
+  layout and OR the touch mask with keyboard/gamepad (controller and touch coexist; Bluetooth MFi/Xbox/DualSense come
+  through SDL3's iOS GCController backend with hotplug/removal logs; focus loss and lifecycle pause/resume release
+  all held keys/touches and re-enumerate controllers, avoiding stuck inputs). `[touch]` config keys (`enabled`,
+  `opacity`, `scale`, `layout`, `deadzone`, `lefty`, `camera_drag`, `haptic`) are loaded in `src/pc/game/user_config.c`
+  and persisted in `config.ini`; `MML_TOUCH_INJECT` is the scripted touch test hook through the real SDL finger ->
+  pad mask path, and `UIImpactFeedbackGenerator` supplies optional light button haptics. Desktop input is unchanged
+  (touch stays off on desktop unless the test hook forces it).
 - `tools/pc/ios_app.py` writes the flat iOS app bundle (`Info.plist`, `PkgInfo`, `pc_game`, and any non-empty
   `.metallib` files), validates it, and ad-hoc signs with `codesign` when available. The Info.plist uses
   `PC_APP_ID`/`PC_APP_NAME` from `src/pc/sdl/app_identity.h`, minimum iOS 16.0, arm64, iPhone + iPad device
@@ -94,6 +106,17 @@ imported or configured.
   ([[color(0)]]); R1 needs a physical iPhone/iPad` and the front end falls back to the software GPU; the picture
   is still presented through the Metal presenter and the Simulator smoke reaches the title. R1 on a physical iOS
   device has not been run on this host; see the #30 device checklist below.
+- **Verified host (issue #29):** both iOS slices build/link and the iPad/iPhone simulator app builds/signs; the
+  Simulator executes the native touch overlay (startup log `pc_game: ios touch: enabled=1 ... window=874x402
+  safe=62,0,812,382`, `overlay installed`, screenshot shows the overlay within the safe area) and `MML_TOUCH_INJECT`
+  scripted touches drive SDL finger events through the pure-C layout/hit-test into the pad mask: START/Cross opened
+  New Game (`stage=0 window=0x14`) and reached the first ruin (`stage=0 window=0x13`, `area=1 play=1`), with d-pad
+  movement and Cross taps (masks `0x0008`/`0x4000`/`0x0010`/`0x0030`). The touch/input unit probes, `[touch]` config
+  parse/save tests and the SDL dummy injection/coexist/focus-loss tests pass; `PC_JOBS=2 make mac` builds cleanly.
+  Host note: this Xcode lacks the downloadable Metal Toolchain component (`metal`/`metallib` stubs fail and
+  `xcrun --find metallib` returns nothing), so the shader precompile step writes the runtime MSL source fallback
+  markers and `test_ios_metallibs_compile_for_simulator_and_device` skips (it does not indicate a shader error);
+  `R1`/physical-device controller/touch validation stays #30.
 - **Verified desktop:** the shared C/Objective-C++ changes keep the macOS build path unchanged; run
   `PC_JOBS=2 make mac` and the targeted pytest suite (below) after touching shared code.
 
@@ -234,6 +257,49 @@ with a foreign file), launch normally, and the screen shows `The saved disc imag
 has `pc_game: ios disc: configured image unusable: ...`. On a successful import the app leaves onboarding and opens
 the game window.
 
+### Touch controls overlay and injected touch smoke (issue #29)
+
+The game window's start-up log includes the effective touch settings and the safe-area layout, for example:
+
+```text
+pc_game: ios touch: enabled=1 layout=dpad scale=100 opacity=55 deadzone=20 lefty=0 camera_drag=0 haptic=1 window=844x390 safe=59,0,785,369
+pc_game: ios touch: overlay installed
+```
+
+`MML_TOUCH_INJECT` drives the real SDL finger -> `touch_pad.c` layout/hit-test -> pad mask path without UI automation.
+The script is a comma/semicolon list of `FRAME:phase:ID[:X:Y]` events (`phase` = `down`/`move`/`up`/`cancel`, coordinates
+normalized 0..1 in the SDL window, `FRAME` counting video-pump frames from 0); each event logs
+`pc_game: touch inject: frame=... down id=... x=... y=... mask=0x....`. On the iOS 26.5 iPhone 17 Pro Simulator here
+the landscape window is logged as `window=874x402 safe=62,0,812,382`, giving safe-area layout centres START
+`(0.537, 0.077)`, Cross `(0.808, 0.838)` and d-pad up `(0.143, 0.711)` (use `pc_touch_layout_compute` / the startup
+log's geometry for another device/window). Tapping START then Cross at the `config/pc_play_area2.press` route's
+pass timings (window pump frames are about 2x the pass number on this host) opens New Game and enters the first ruin:
+
+```sh
+UDID=68EFE570-533C-41F1-B0F1-B013FCAFF8FA
+DATA=$(xcrun simctl get_app_container "$UDID" org.mml1.MegaManLegends data)
+# New Game menu: START at pump frame 470, Cross at 748/790; 1000 frames is bounded (< 4 s of game time after load).
+SIMCTL_CHILD_MML_IOS_DISC="$DATA/Documents/MML.cue" \
+SIMCTL_CHILD_MML_IOS_FRAMES=1000 \
+SIMCTL_CHILD_MML_IOS_ARGS='--trace-state' \
+SIMCTL_CHILD_MML_TOUCH_INJECT='470:down:1:0.5373:0.0769;482:up:1;748:down:2:0.8083:0.8375;756:up:2;790:down:3:0.8083:0.8375;798:up:3' \
+  xcrun simctl launch --console "$UDID" org.mml1.MegaManLegends | tee "$HOME/.cache/mml-tmp/touch-newgame.log"
+```
+
+The run logs `mask=0x0008` (START) / `mask=0x4000` (CROSS) and reaches `state ... pass=396 cd=9 ... stage=0
+window=0x00000014`, `state ... pass=404 cd=9 ... stage=0 window=0x00000013` and `stage visit pass=638 stage=0 win=19
+area=0 play=1` (New Game menu -> first ruin); an extended 2300-frame injected route (START/CROSS on the menu, d-pad up
+and up+right for movement, Cross taps for the tutorial) reached `stage visit pass=701 stage=0 win=19 area=1 play=1` with
+injected masks `0x0010`/`0x0030`/`0x4000`. The hook also works with a desktop dummy/real window (it forces the touch
+path on for desktop tests); the Simulator starts with a virtual `Gamepad` exposed by SDL/GCController, logged as
+`pc_game: ios input: gamepad connected "Gamepad" (open=1)`. A screenshot of the running title shows the native overlay
+inside the safe area with the d-pad, face diamond, L1/L2/R1/R2 and Select/Start.
+
+Pure-C tests in `tests/test_pc_ios.py` cover layout/hit-test/deadzone/multitouch/camera-drag/config clamping;
+`tests/test_pc_sdl_macos.py` covers SDL finger events, the injection script, touch+gamepad coexist and focus-loss
+release; `tests/test_pc_user.py` covers `[touch]` config defaults/parse/save/validation. Physical multi-touch, haptics
+and Bluetooth controller hardware remain for #30.
+
 ### Bounded headless smoke
 
 ```sh
@@ -317,6 +383,14 @@ bundle built before this change can be rebuilt with `tools/pc/ios_app.py`.
 - `src/pc/game/frontend.c` + `src/pc/sdl/video.c`: on iOS an unset `gpu_scale` uses the device policy default
   (2 phone / 3 iPad, desktop stays 4), the effective scale/default/cap/policy and `default_gpu_scale`/`scale_reason`
   are logged, and temporal-aux allocation failure logs the clamp reason before disabling MetalFX Temporal.
+- `src/pc/runtime/touch_pad.{c,h}`: pure-C normalized touch layout/hit-test/deadzone/multitouch/camera-drag/snapshot
+  state machine with `PcTouchConfig` clamping and `PC_PAD_*` mask output; `src/pc/sdl/pad_sdl.c` wires SDL finger
+  events, the injected touch script (`MML_TOUCH_INJECT`), viewport/safe-area insets and the ORed touch mask into
+  `pc_pad_sdl_mask`, and `src/pc/sdl/video.c` keeps the viewport current, calls the haptic/overlay refresh hooks and
+  releases input on lifecycle pause/resume. `src/pc/gpu/metal/ios_runtime.mm` draws the native UIKit overlay
+  (`PcIosTouchOverlayView`, `pointInside:` always NO so SDL gets the touches) and `UIImpactFeedbackGenerator` haptics;
+  `src/pc/game/user_config.c` adds `[touch]` parsing/saving and the `PcUserConfig` touch fields. No extra framework or Info.plist key is needed (UIKit/CoreGraphics are already linked; the plist stays
+  landscape-only fullscreen with hidden status bar).
 - `src/pc/game/pc_main.c`: `#include <SDL3/SDL_main.h>` and synthesized iOS arguments under `#ifdef PC_IOS`; the
   SDL3 iOS app delegate/scene entry (`SDL_main`/`SDL_RunApp`) is linked. Coroutines/ucontext and the Mach-O arena
   layout work on the Simulator and device slices (verified by the Simulator runs and the post-link arena check).
@@ -480,6 +554,14 @@ teams are committed), install it, import your own disc through onboarding/Files,
 6. **Simulator regression:** on Simulator, R1 still logs the explicit framebuffer-fetch fallback reason, runs the
    software GPU through the Metal presenter to the title, and MetalFX Spatial/Temporal remain greyed with the
    Simulator reason.
+7. **Touch controls and Bluetooth controllers (issue #29):** on device, verify the overlay layout clears the Dynamic
+   Island/notch and home indicator in both landscape orientations (and after a rotation), simultaneous left
+   d-pad/analog + face + shoulder multi-touch, deadzone/opacity/scale/layout/lefty/camera_drag/haptic `[touch]`
+   settings, camera drag and the three-finger Disc Image menu without stray button presses, light haptics on button
+   press, and no stuck inputs across background/resume and interruption. Pair MFi, Xbox and DualSense controllers
+   via Settings → Bluetooth; verify startup detection, hotplug, disconnect/reconnect, OR coexistence with the touch
+   overlay, custom `[gamepad]` bindings, and the `ios input: gamepad` log lines. This hardware validation remains for
+   #30.
 
 ## Known gaps / remaining for #28-#30
 
@@ -501,10 +583,12 @@ teams are committed), install it, import your own disc through onboarding/Files,
   assets, a full in-game options/settings screen, folder-based picker browsing (the picker requires selecting a
   `.cue` and its `.bin` together; a standalone `.bin` assumes one `MODE2/2352` track), and live reload/restart of
   the running game after a replace (the new image is used on the next launch).
-- **Input and presentation on device:** touch controls/virtual pad, gamepad UI, orientation/safe-area/full-screen
-  presentation and performance on device. Runtime lifecycle, sandbox paths, AVAudioSession interruption/route hooks,
-  card flushing and save persistence are implemented and covered by pure tests plus the simulator background/resume
-  smoke (issue #26); real hardware interruption/route-change/memory-warning behavior and thermal/GPU validation remain
-  for the physical-device issue (#30).
+- **Input and presentation on device:** the touch controls overlay, controller hotplug/priority/coexist and
+  safe-area layout are implemented and tested in pure C/SDL dummy tests plus injected-touch Simulator smoke (issue
+  #29). Real multi-touch, haptics, Bluetooth controller hardware, physical orientation/safe-area changes and device
+  performance remain for the physical-device issue (#30); there is no in-game options screen yet (`[touch]` keys are
+  edited in `config.ini`). Runtime lifecycle, sandbox paths, AVAudioSession interruption/route hooks, card flushing
+  and save persistence are implemented and covered by pure tests plus the simulator background/resume smoke (issue
+  #26); real hardware interruption/route-change/memory-warning behavior and thermal/GPU validation remain for #30.
 - **Packaging:** asset catalog/icons, release signing, App Store/TestFlight packaging and notices are outside this
   spike.

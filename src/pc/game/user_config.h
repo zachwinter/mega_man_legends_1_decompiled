@@ -16,6 +16,7 @@ extern "C" {
 #define PC_USER_UPSCALER_MAX 24
 #define PC_USER_UPSCALE_QUALITY_MAX 24
 #define PC_USER_FLICKER_MAX 16
+#define PC_USER_TOUCH_LAYOUT_MAX 16
 #define PC_USER_RECENT_MAX 8
 
 typedef enum {
@@ -44,6 +45,14 @@ typedef struct {
     char upscaler[PC_USER_UPSCALER_MAX];     /* provisional: off (default), fsr1, metalfx-spatial (issue #19), metalfx-temporal (issue #23) */
     char upscale_quality[PC_USER_UPSCALE_QUALITY_MAX]; /* native, quality (default), balanced, performance, ultra-performance */
     char fix_flicker[PC_USER_FLICKER_MAX];   /* provisional P5: off (default), on (F1+F2), f1, f2 */
+    int touch_enabled;                        /* iOS on-screen controls (issue #29), default 1 */
+    int touch_opacity;                        /* percent 15..100, default 55 */
+    int touch_scale;                          /* percent 50..150, default 100 */
+    char touch_layout[PC_USER_TOUCH_LAYOUT_MAX]; /* dpad (default) or analog */
+    int touch_deadzone;                       /* percent 0..50, default 20 */
+    int touch_lefty;                          /* 0 (default) or 1: swap movement and face sides */
+    int touch_camera_drag;                    /* 0 (default) or 1: horizontal drag on empty area turns camera */
+    int touch_haptic;                         /* 0 or 1 (default): light haptic on touch button press */
     int volume, mute;
     char card1[PC_USER_PATH_MAX];
     int card2;

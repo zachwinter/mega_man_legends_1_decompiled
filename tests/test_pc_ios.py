@@ -164,7 +164,11 @@ def test_ios_metallibs_compile_for_simulator_and_device(tmp_path):
             out = tmp_path / f"{sdk}-{name}.metallib"
             rc = build_metal_shader.compile_shader(metal_dir / name, out, sdk=sdk)
             assert rc == 0, f"{sdk} {name}"
-            assert out.is_file() and out.stat().st_size > 4
+            if out.stat().st_size == 0:
+                # `metal`/`metallib` may be present as stubs without the downloadable Xcode Metal Toolchain
+                # component; build_metal_shader writes the empty runtime-source fallback marker then.
+                pytest.skip(f"no Metal Toolchain component for {sdk}")
+            assert out.stat().st_size > 4
             assert out.read_bytes()[:4] == b"MTLB"
 
 
@@ -733,6 +737,345 @@ def test_import_rejects_bad_plan_and_keeps_config(tmp_path, import_probe):
     assert "together with its .bin" in out["err"]
     assert config.read_text() == "[game]\nscale=2\n"
     assert not (config.parent / "import").exists()
+
+
+TOUCH_PROBE = r"""
+#include "touch_pad.h"
+#include "pad.h"
+#include <stdio.h>
+#include <string.h>
+
+static int checks, failed;
+#define CHECK(c) do { checks++; if (!(c)) { failed++; fprintf(stderr, "touch_probe: FAILED: %s (line %d)\n", #c, __LINE__); } } while (0)
+
+static uint16_t target_pad_bit(int target) {
+    switch (target) {
+    case PC_TOUCH_TARGET_CROSS: return PC_PAD_CROSS;
+    case PC_TOUCH_TARGET_CIRCLE: return PC_PAD_CIRCLE;
+    case PC_TOUCH_TARGET_SQUARE: return PC_PAD_SQUARE;
+    case PC_TOUCH_TARGET_TRIANGLE: return PC_PAD_TRIANGLE;
+    case PC_TOUCH_TARGET_L1: return PC_PAD_L1;
+    case PC_TOUCH_TARGET_L2: return PC_PAD_L2;
+    case PC_TOUCH_TARGET_R1: return PC_PAD_R1;
+    case PC_TOUCH_TARGET_R2: return PC_PAD_R2;
+    case PC_TOUCH_TARGET_START: return PC_PAD_START;
+    case PC_TOUCH_TARGET_SELECT: return PC_PAD_SELECT;
+    default: return 0;
+    }
+}
+
+static void test_config_and_layout(void) {
+    PcTouchConfig cfg;
+    PcTouchLayout layout;
+    int t, u;
+
+    pc_touch_config_init(&cfg);
+    CHECK(cfg.enabled == 1 && cfg.layout == PC_TOUCH_LAYOUT_DPAD && cfg.lefty == 0);
+    CHECK(cfg.opacity == 55 && cfg.scale == 100 && cfg.deadzone == 20);
+    CHECK(cfg.camera_drag == 0 && cfg.haptic == 1);
+    CHECK(strcmp(pc_touch_layout_name(PC_TOUCH_LAYOUT_DPAD), "dpad") == 0);
+    CHECK(strcmp(pc_touch_layout_name(PC_TOUCH_LAYOUT_ANALOG), "analog") == 0);
+    CHECK(pc_touch_layout_parse("analog") == PC_TOUCH_LAYOUT_ANALOG);
+    CHECK(pc_touch_layout_parse("bogus") == PC_TOUCH_LAYOUT_DPAD);
+    CHECK(pc_touch_layout_parse(NULL) == PC_TOUCH_LAYOUT_DPAD);
+    cfg.opacity = 999; cfg.scale = -5; cfg.deadzone = 99; cfg.layout = 7; cfg.enabled = 2; cfg.lefty = -1;
+    pc_touch_config_clamp(&cfg);
+    CHECK(cfg.opacity == PC_TOUCH_MAX_OPACITY && cfg.scale == PC_TOUCH_MIN_SCALE);
+    CHECK(cfg.deadzone == PC_TOUCH_MAX_DEADZONE && cfg.layout == PC_TOUCH_LAYOUT_DPAD);
+    CHECK(cfg.enabled == 1 && cfg.lefty == 1);
+
+    pc_touch_config_init(&cfg);
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    CHECK(layout.region[PC_TOUCH_TARGET_DPAD].present);
+    CHECK(!layout.region[PC_TOUCH_TARGET_ANALOG].present);
+    for (t = 1; t < PC_TOUCH_TARGET_COUNT; t++) {
+        PcTouchRegion r = layout.region[t];
+        if (!r.present) continue;
+        CHECK(r.cx - r.rx >= layout.safe_x0 - 1e-4f && r.cx + r.rx <= layout.safe_x1 + 1e-4f);
+        CHECK(r.cy - r.ry >= layout.safe_y0 - 1e-4f && r.cy + r.ry <= layout.safe_y1 + 1e-4f);
+        CHECK(pc_touch_hit_test(&layout, r.cx, r.cy) == t);
+    }
+    /* Dynamic Island / notch safe area: left/right insets keep the movement control off the notch and the face
+     * cluster inside the right safe edge; home-indicator inset keeps the bottom controls above it. */
+    CHECK(layout.safe_x0 > 0.069f && layout.safe_x0 < 0.071f);
+    CHECK(layout.safe_x1 > 0.929f && layout.safe_x1 < 0.931f);
+    CHECK(layout.safe_y1 < 0.947f);
+    CHECK(layout.region[PC_TOUCH_TARGET_DPAD].cx < layout.region[PC_TOUCH_TARGET_CROSS].cx);
+    CHECK(pc_touch_hit_test(&layout, 0.001f, 0.999f) == PC_TOUCH_TARGET_NONE);
+
+    /* Every scale in range keeps all regions in the safe area and non-overlapping. */
+    for (int scale = 50; scale <= 150; scale += 100) {
+        pc_touch_config_init(&cfg);
+        cfg.scale = scale;
+        pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+        for (t = 1; t < PC_TOUCH_TARGET_COUNT; t++) {
+            PcTouchRegion r = layout.region[t];
+            if (!r.present) continue;
+            CHECK(r.cx - r.rx >= layout.safe_x0 - 1e-4f && r.cx + r.rx <= layout.safe_x1 + 1e-4f);
+            CHECK(r.cy - r.ry >= layout.safe_y0 - 1e-4f && r.cy + r.ry <= layout.safe_y1 + 1e-4f);
+            for (u = t + 1; u < PC_TOUCH_TARGET_COUNT; u++) {
+                PcTouchRegion q = layout.region[u];
+                float dx, dy, ri, rj;
+                if (!q.present) continue;
+                dx = (r.cx - q.cx) * 844.0f;
+                dy = (r.cy - q.cy) * 390.0f;
+                ri = r.rx * 844.0f;
+                rj = q.rx * 844.0f;
+                CHECK(dx * dx + dy * dy >= (ri + rj - 0.6f) * (ri + rj - 0.6f));
+            }
+        }
+    }
+
+    /* Over-large insets and tiny windows degrade to a sane on-screen layout instead of negative/empty regions. */
+    pc_touch_config_init(&cfg);
+    pc_touch_layout_compute(&cfg, 100.0f, 100.0f, 80.0f, 80.0f, 80.0f, 80.0f, &layout);
+    CHECK(layout.safe_x0 < layout.safe_x1 && layout.safe_y0 < layout.safe_y1);
+    CHECK(layout.region[PC_TOUCH_TARGET_DPAD].present && layout.region[PC_TOUCH_TARGET_CROSS].present);
+    pc_touch_layout_compute(&cfg, 0.0f, 100.0f, 0.0f, 0.0f, 0.0f, 0.0f, &layout);
+    CHECK(!layout.region[PC_TOUCH_TARGET_DPAD].present);
+    pc_touch_layout_compute(NULL, 844.0f, 390.0f, 0.0f, 0.0f, 0.0f, 0.0f, &layout);
+    CHECK(layout.region[PC_TOUCH_TARGET_DPAD].present);
+
+    /* Analog layout replaces the d-pad target and mirrors with lefty. */
+    pc_touch_config_init(&cfg);
+    cfg.layout = PC_TOUCH_LAYOUT_ANALOG;
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    CHECK(!layout.region[PC_TOUCH_TARGET_DPAD].present && layout.region[PC_TOUCH_TARGET_ANALOG].present);
+    CHECK(pc_touch_hit_test(&layout, layout.region[PC_TOUCH_TARGET_ANALOG].cx,
+                            layout.region[PC_TOUCH_TARGET_ANALOG].cy) == PC_TOUCH_TARGET_ANALOG);
+
+    pc_touch_config_init(&cfg);
+    cfg.lefty = 1;
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    {
+        float mid = (layout.safe_x0 + layout.safe_x1) * 0.5f;
+        CHECK(layout.region[PC_TOUCH_TARGET_DPAD].cx > mid);
+        CHECK(layout.region[PC_TOUCH_TARGET_CROSS].cx < mid);
+        CHECK(layout.region[PC_TOUCH_TARGET_L1].cx < mid);
+        CHECK(layout.region[PC_TOUCH_TARGET_R1].cx > mid);
+    }
+}
+
+static void test_buttons_and_dpad(void) {
+    PcTouchConfig cfg;
+    PcTouchLayout layout;
+    PcTouchPad pad;
+    PcTouchSnapshot snap;
+    int t;
+    uint64_t id = 1;
+
+    pc_touch_config_init(&cfg);
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    pc_touch_pad_init(&pad, &cfg);
+    pc_touch_pad_set_layout(&pad, &layout);
+
+    for (t = PC_TOUCH_TARGET_CROSS; t <= PC_TOUCH_TARGET_SELECT; t++) {
+        PcTouchRegion r = layout.region[t];
+        uint16_t bit = target_pad_bit(t);
+        CHECK(bit != 0);
+        pc_touch_pad_finger_down(&pad, id, r.cx, r.cy);
+        CHECK(pc_touch_pad_mask(&pad) == bit);
+        CHECK(pc_touch_pad_take_press_edges(&pad) == bit);
+        pc_touch_pad_finger_up(&pad, id++);
+        CHECK(pc_touch_pad_mask(&pad) == 0);
+    }
+
+    /* d-pad deadzone, cardinal directions and diagonal (8-way) movement. */
+    {
+        PcTouchRegion r = layout.region[PC_TOUCH_TARGET_DPAD];
+        pc_touch_pad_finger_down(&pad, 50, r.cx, r.cy);
+        CHECK(pc_touch_pad_mask(&pad) == 0);
+        CHECK((pc_touch_pad_snapshot(&pad, &snap), snap.finger_count == 1));
+        pc_touch_pad_finger_motion(&pad, 50, r.cx + r.rx * 0.10f, r.cy);
+        CHECK(pc_touch_pad_mask(&pad) == 0);
+        pc_touch_pad_finger_motion(&pad, 50, r.cx + r.rx * 0.50f, r.cy);
+        CHECK(pc_touch_pad_mask(&pad) == PC_PAD_RIGHT);
+        pc_touch_pad_finger_motion(&pad, 50, r.cx + r.rx * 0.55f, r.cy - r.ry * 0.55f);
+        CHECK(pc_touch_pad_mask(&pad) == (PC_PAD_RIGHT | PC_PAD_UP));
+        pc_touch_pad_finger_motion(&pad, 50, r.cx - r.rx * 0.90f, r.cy);
+        CHECK(pc_touch_pad_mask(&pad) == PC_PAD_LEFT);
+        pc_touch_pad_finger_motion(&pad, 50, r.cx, r.cy + r.ry * 0.90f);
+        CHECK(pc_touch_pad_mask(&pad) == PC_PAD_DOWN);
+        pc_touch_pad_snapshot(&pad, &snap);
+        CHECK(snap.stick_y > 0.8f && snap.active_targets == PC_TOUCH_TARGET_BIT(PC_TOUCH_TARGET_DPAD));
+        pc_touch_pad_finger_up(&pad, 50);
+        CHECK(pc_touch_pad_mask(&pad) == 0 && pc_touch_pad_finger_count(&pad) == 0);
+    }
+
+    /* Analog layout and configurable deadzone (0 = off, 50 = clamped max). */
+    cfg.layout = PC_TOUCH_LAYOUT_ANALOG;
+    cfg.deadzone = 50;
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    pc_touch_pad_init(&pad, &cfg);
+    pc_touch_pad_set_layout(&pad, &layout);
+    {
+        PcTouchRegion r = layout.region[PC_TOUCH_TARGET_ANALOG];
+        pc_touch_pad_finger_down(&pad, 60, r.cx + r.rx * 0.40f, r.cy);
+        CHECK(pc_touch_pad_mask(&pad) == 0);
+        pc_touch_pad_finger_motion(&pad, 60, r.cx + r.rx * 0.70f, r.cy);
+        CHECK(pc_touch_pad_mask(&pad) == PC_PAD_RIGHT);
+        pc_touch_pad_finger_up(&pad, 60);
+        cfg.deadzone = 0;
+        pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+        pc_touch_pad_set_layout(&pad, &layout);
+        pc_touch_pad_finger_down(&pad, 61, r.cx + r.rx * 0.05f, r.cy);
+        CHECK(pc_touch_pad_mask(&pad) == PC_PAD_RIGHT);
+        pc_touch_pad_finger_up(&pad, 61);
+    }
+}
+
+static void test_multitouch_and_edges(void) {
+    PcTouchConfig cfg;
+    PcTouchLayout layout;
+    PcTouchPad pad;
+    PcTouchSnapshot snap;
+    PcTouchRegion d, cross, r1;
+    uint64_t id;
+
+    pc_touch_config_init(&cfg);
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    pc_touch_pad_init(&pad, &cfg);
+    pc_touch_pad_set_layout(&pad, &layout);
+    d = layout.region[PC_TOUCH_TARGET_DPAD];
+    cross = layout.region[PC_TOUCH_TARGET_CROSS];
+    r1 = layout.region[PC_TOUCH_TARGET_R1];
+
+    /* simultaneous move + fire + shoulder */
+    pc_touch_pad_finger_down(&pad, 1, d.cx + d.rx * 0.6f, d.cy);
+    pc_touch_pad_finger_down(&pad, 2, cross.cx, cross.cy);
+    pc_touch_pad_finger_down(&pad, 3, r1.cx, r1.cy);
+    CHECK(pc_touch_pad_mask(&pad) == (PC_PAD_RIGHT | PC_PAD_CROSS | PC_PAD_R1));
+    CHECK(pc_touch_pad_finger_count(&pad) == 3);
+    pc_touch_pad_snapshot(&pad, &snap);
+    CHECK(snap.finger_count == 3);
+    CHECK((snap.active_targets & PC_TOUCH_TARGET_BIT(PC_TOUCH_TARGET_CROSS)) != 0);
+    /* releasing one leaves the others */
+    pc_touch_pad_finger_up(&pad, 2);
+    CHECK(pc_touch_pad_mask(&pad) == (PC_PAD_RIGHT | PC_PAD_R1));
+    /* unknown ids never change the mask */
+    pc_touch_pad_finger_motion(&pad, 99, d.cx, d.cy);
+    pc_touch_pad_finger_up(&pad, 99);
+    pc_touch_pad_finger_cancel(&pad, 99);
+    CHECK(pc_touch_pad_mask(&pad) == (PC_PAD_RIGHT | PC_PAD_R1));
+    /* d-pad steering continues while another finger holds R1 */
+    pc_touch_pad_finger_motion(&pad, 1, d.cx, d.cy - d.ry * 0.6f);
+    CHECK(pc_touch_pad_mask(&pad) == (PC_PAD_UP | PC_PAD_R1));
+    /* a touch that starts outside every control is not captured by moving into one */
+    pc_touch_pad_finger_down(&pad, 4, 0.50f, 0.50f);
+    CHECK(pc_touch_pad_finger_count(&pad) == 2);
+    pc_touch_pad_finger_motion(&pad, 4, cross.cx, cross.cy);
+    CHECK(pc_touch_pad_mask(&pad) == (PC_PAD_UP | PC_PAD_R1));
+
+    /* sliding far off a face button releases it; sliding back re-presses it */
+    pc_touch_pad_finger_down(&pad, 5, cross.cx, cross.cy);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_CROSS) != 0);
+    pc_touch_pad_finger_motion(&pad, 5, 0.5f, 0.5f);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_CROSS) == 0);
+    pc_touch_pad_finger_motion(&pad, 5, cross.cx, cross.cy);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_CROSS) != 0);
+    pc_touch_pad_finger_up(&pad, 5);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_CROSS) == 0);
+
+    /* release the early fingers so the remaining checks see only their own presses */
+    pc_touch_pad_finger_up(&pad, 1);
+    pc_touch_pad_finger_up(&pad, 3);
+    CHECK(pc_touch_pad_mask(&pad) == 0);
+
+    /* duplicate down for the same id assigns the new control instead of sticking the old one */
+    pc_touch_pad_finger_down(&pad, 6, d.cx + d.rx * 0.6f, d.cy);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_RIGHT) != 0);
+    pc_touch_pad_finger_down(&pad, 6, cross.cx, cross.cy);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_RIGHT) == 0);
+    CHECK(pc_touch_pad_mask(&pad) == PC_PAD_CROSS);
+    pc_touch_pad_finger_cancel(&pad, 6);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_CROSS) == 0);
+
+    /* press edges are consumed once; release_all clears every finger and its mask */
+    pc_touch_pad_take_press_edges(&pad);
+    pc_touch_pad_finger_down(&pad, 7, cross.cx, cross.cy);
+    CHECK(pc_touch_pad_take_press_edges(&pad) == PC_PAD_CROSS);
+    CHECK(pc_touch_pad_take_press_edges(&pad) == 0);
+    pc_touch_pad_release_all(&pad);
+    CHECK(pc_touch_pad_mask(&pad) == 0 && pc_touch_pad_finger_count(&pad) == 0);
+    CHECK(pc_touch_pad_take_press_edges(&pad) == 0);
+
+    /* more fingers than slots are ignored without touching the existing mask */
+    for (id = 100; id < 100 + PC_TOUCH_MAX_FINGERS + 3; id++) {
+        pc_touch_pad_finger_down(&pad, id, cross.cx, cross.cy);
+    }
+    CHECK(pc_touch_pad_finger_count(&pad) == PC_TOUCH_MAX_FINGERS);
+    CHECK(pc_touch_pad_mask(&pad) == PC_PAD_CROSS);
+    pc_touch_pad_release_all(&pad);
+}
+
+static void test_camera_drag(void) {
+    PcTouchConfig cfg;
+    PcTouchLayout layout;
+    PcTouchPad pad;
+    PcTouchSnapshot snap;
+    float start_x = 0.50f, start_y = 0.55f;
+
+    pc_touch_config_init(&cfg);
+    cfg.camera_drag = 1;
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    pc_touch_pad_init(&pad, &cfg);
+    pc_touch_pad_set_layout(&pad, &layout);
+    CHECK(pc_touch_hit_test(&layout, start_x, start_y) == PC_TOUCH_TARGET_NONE);
+    {
+        float step = (layout.drag_threshold + 8.0f) / 844.0f;
+        pc_touch_pad_finger_down(&pad, 1, start_x, start_y);
+        pc_touch_pad_snapshot(&pad, &snap);
+        CHECK(pc_touch_pad_mask(&pad) == 0);
+        CHECK((snap.active_targets & PC_TOUCH_TARGET_BIT(PC_TOUCH_TARGET_CAMERA)) != 0);
+        pc_touch_pad_finger_motion(&pad, 1, start_x - step, start_y);
+        CHECK(pc_touch_pad_mask(&pad) == PC_PAD_L1);
+        pc_touch_pad_finger_motion(&pad, 1, start_x, start_y);
+        CHECK(pc_touch_pad_mask(&pad) == 0);
+        pc_touch_pad_finger_motion(&pad, 1, start_x + step, start_y);
+        CHECK(pc_touch_pad_mask(&pad) == PC_PAD_R1);
+        pc_touch_pad_finger_up(&pad, 1);
+        CHECK(pc_touch_pad_mask(&pad) == 0);
+    }
+    /* disabled by default: an empty-area touch is ignored */
+    pc_touch_config_init(&cfg);
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    pc_touch_pad_init(&pad, &cfg);
+    pc_touch_pad_set_layout(&pad, &layout);
+    pc_touch_pad_finger_down(&pad, 2, start_x, start_y);
+    CHECK(pc_touch_pad_finger_count(&pad) == 0 && pc_touch_pad_mask(&pad) == 0);
+}
+
+int main(void) {
+    test_config_and_layout();
+    test_buttons_and_dpad();
+    test_multitouch_and_edges();
+    test_camera_drag();
+    if (failed) {
+        printf("touch_probe: FAIL (%d of %d)\n", failed, checks);
+        return 1;
+    }
+    printf("touch_probe: PASS (%d checks)\n", checks);
+    return 0;
+}
+"""
+
+
+def test_touch_pad_layout_hit_testing_deadzone_multitouch_and_config(tmp_path):
+    """issue #29: pure-C touch layout/hit-test/deadzone/multitouch/camera-drag/config clamping."""
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        pytest.skip("no C compiler")
+    src = tmp_path / "touch_probe.c"
+    src.write_text(TOUCH_PROBE)
+    exe = tmp_path / "touch_probe"
+    r = subprocess.run([cc, "-std=gnu17", "-DVERSION_PC", "-DNON_MATCHING", "-funsigned-char",
+                        "-Wall", "-Wextra", "-Werror", "-Iinclude", f"-I{ROOT / 'src/pc/runtime'}",
+                        str(src), str(ROOT / "src/pc/runtime/touch_pad.c"), "-o", str(exe)],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "touch_probe: PASS" in p.stdout
 
 
 def test_ios_bundle_verifier_requires_file_sharing_keys(tmp_path):

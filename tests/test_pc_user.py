@@ -84,6 +84,16 @@ int main(int argc, char **argv) {
             strcpy(config.card2_path, argv[3]);
             strcpy(config.disc, argv[4]);
         }
+        if (strcmp(argv[1], "touchedit") == 0) {
+            config.touch_enabled = 0;
+            config.touch_opacity = 80;
+            config.touch_scale = 125;
+            strcpy(config.touch_layout, "analog");
+            config.touch_deadzone = 35;
+            config.touch_lefty = 1;
+            config.touch_camera_drag = 1;
+            config.touch_haptic = 0;
+        }
         if (strcmp(argv[1], "fail") == 0) {
             const struct rlimit limit = {8, 8};
             if (signal(SIGXFSZ, SIG_IGN) == SIG_ERR || setrlimit(RLIMIT_FSIZE, &limit) != 0) return 3;
@@ -100,6 +110,10 @@ int main(int argc, char **argv) {
     printf("monitor=%d\nfilter=%d\nfit=%d\nrenderer=%s\nvolume=%d\nmute=%d\n",
            config.monitor, config.filter, config.fit, config.renderer, config.volume, config.mute);
     printf("card1=%s\ncard2=%d\ncard2_path=%s\nskip=%d\n", config.card1, config.card2, config.card2_path, config.skip);
+    printf("touch.enabled=%d\ntouch.opacity=%d\ntouch.scale=%d\ntouch.layout=%s\n",
+           config.touch_enabled, config.touch_opacity, config.touch_scale, config.touch_layout);
+    printf("touch.deadzone=%d\ntouch.lefty=%d\ntouch.camera_drag=%d\ntouch.haptic=%d\n",
+           config.touch_deadzone, config.touch_lefty, config.touch_camera_drag, config.touch_haptic);
     for (i = 0; i < PC_USER_RECENT_MAX; i++) printf("recent%d=%s\n", i + 1, config.recent[i]);
     for (i = 0; i < PC_USER_BUTTONS; i++) {
         printf("key.%s=%s\npad.%s=%s\n", pc_user_button_name(i), config.keyboard[i], pc_user_button_name(i), config.gamepad[i]);
@@ -360,6 +374,41 @@ def test_settings_whitespace_relative_disc_and_all_buttons(parser, player_env):
     assert all(got[f"key.{n}"] == "Space" and got[f"pad.{n}"] == "south" for n in names)
 
 
+def test_touch_settings_defaults_parse_save_and_validation(parser, player_env):
+    """issue #29: [touch] keys parse, clamp via the same invalid-value rules and persist through save."""
+    got, warnings = parsed(parser, player_env)
+    assert not warnings
+    assert (got["touch.enabled"], got["touch.opacity"], got["touch.scale"]) == ("1", "55", "100")
+    assert got["touch.layout"] == "dpad"
+    assert (got["touch.deadzone"], got["touch.lefty"], got["touch.camera_drag"], got["touch.haptic"]) == ("20", "0", "0", "1")
+
+    settings(player_env, "[touch]\nenabled=0\nopacity=80\nscale=125\nlayout=analog\n"
+                        "deadzone=35\nlefty=1\ncamera_drag=1\nhaptic=0\n")
+    got, warnings = parsed(parser, player_env)
+    assert not warnings
+    assert (got["touch.enabled"], got["touch.opacity"], got["touch.scale"]) == ("0", "80", "125")
+    assert got["touch.layout"] == "analog"
+    assert (got["touch.deadzone"], got["touch.lefty"], got["touch.camera_drag"], got["touch.haptic"]) == ("35", "1", "1", "0")
+
+    settings(player_env, "[touch]\nopacity=0\nscale=999\nlayout=keyboard\ndeadzone=-1\nlefty=2\n")
+    got, warnings = parsed(parser, player_env)
+    assert (got["touch.opacity"], got["touch.scale"], got["touch.layout"], got["touch.deadzone"], got["touch.lefty"]) == (
+        "55", "100", "dpad", "20", "0")
+    assert len(warnings.splitlines()) == 5
+    assert all("invalid" in line for line in warnings.splitlines())
+
+    settings(player_env, "")
+    p = run([parser, "touchedit"], env=player_env)
+    assert p.returncode == 0, p.stderr
+    got, warnings = parsed(parser, player_env)
+    assert not warnings
+    assert (got["touch.enabled"], got["touch.opacity"], got["touch.scale"], got["touch.layout"]) == ("0", "80", "125", "analog")
+    assert (got["touch.deadzone"], got["touch.lefty"], got["touch.camera_drag"], got["touch.haptic"]) == ("35", "1", "1", "0")
+    path = Path(player_env["XDG_CONFIG_HOME"]) / "mml-pc/config.ini"
+    saved = path.read_text()
+    assert "enabled=0" in saved and "layout=analog" in saved and "camera_drag=1" in saved
+
+
 @pytest.mark.parametrize("key,value,field,default", [
     ("scale", "0", "scale", "2"), ("scale", "9", "scale", "2"), ("scale", "2junk", "scale", "2"),
     ("scale", "99999999999999999999999", "scale", "2"), ("fullscreen", "yes", "fullscreen", "0"),
@@ -583,7 +632,7 @@ int main(void) {
     flags = run(["pkg-config", "--static", "--libs", "sdl3"], env=env)
     assert flags.returncode == 0, flags.stderr
     program = tmp_path / "sdl_probe"
-    c_sources = [source, "src/pc/sdl/video.c", "src/pc/sdl/pad_sdl.c", "src/pc/sdl/app_identity.c",
+    c_sources = [source, "src/pc/sdl/video.c", "src/pc/sdl/pad_sdl.c", "src/pc/runtime/touch_pad.c", "src/pc/sdl/app_identity.c",
                  "src/pc/gpu/presenter.c", "src/pc/gpu/temporal.c"]
     common = ["-std=gnu17", "-Wall", "-Wextra", "-Werror", "-DVERSION_PC", "-DNON_MATCHING", "-Iinclude",
               "-Isrc/pc/runtime", "-Isrc/pc/sdl", f"-I{install}/include"]

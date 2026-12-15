@@ -9,6 +9,7 @@
 #endif
 #ifdef PC_IOS
 #include "../runtime/app_lifecycle.h"
+#include "ios_runtime.h"
 #endif
 
 #include <SDL3/SDL.h>
@@ -74,6 +75,62 @@ static bool SDLCALL video_lifecycle_watch(void *userdata, SDL_Event *event) {
     return true;
 }
 #endif
+
+static PcTouchConfig video_touch_config(const PcUserConfig *config) {
+    PcTouchConfig tc;
+
+    pc_touch_config_init(&tc);
+    if (config != NULL) {
+        tc.enabled = config->touch_enabled;
+        tc.layout = pc_touch_layout_parse(config->touch_layout);
+        tc.lefty = config->touch_lefty;
+        tc.camera_drag = config->touch_camera_drag;
+        tc.haptic = config->touch_haptic;
+        tc.opacity = config->touch_opacity;
+        tc.scale = config->touch_scale;
+        tc.deadzone = config->touch_deadzone;
+    }
+    pc_touch_config_clamp(&tc);
+    return tc;
+}
+
+static void video_update_touch_viewport(PcVideo *v) {
+    int w = 0, h = 0, sl = 0, st = 0, sr = 0, sb = 0;
+    SDL_Rect safe;
+
+    if (v == NULL || v->window == NULL) return;
+    if (!SDL_GetWindowSize(v->window, &w, &h) || w <= 0 || h <= 0) return;
+    safe.x = safe.y = 0;
+    safe.w = w;
+    safe.h = h;
+    (void)SDL_GetWindowSafeArea(v->window, &safe);
+    if (safe.w > 0 && safe.h > 0) {
+        sl = safe.x;
+        st = safe.y;
+        sr = w - (safe.x + safe.w);
+        sb = h - (safe.y + safe.h);
+        if (sr < 0) sr = 0;
+        if (sb < 0) sb = 0;
+    }
+    pc_pad_sdl_touch_set_viewport(w, h, sl, st, sr, sb);
+}
+
+static void video_update_touch_input(PcVideo *v) {
+    if (v == NULL) return;
+    video_update_touch_viewport(v);
+    pc_pad_sdl_touch_script_tick();
+#ifdef PC_IOS
+    if (pc_pad_sdl_touch_take_press_edge()) {
+        pc_ios_haptic_tap();
+    }
+    if (pc_pad_sdl_touch_take_dirty()) {
+        pc_ios_touch_overlay_refresh();
+    }
+#else
+    (void)pc_pad_sdl_touch_take_press_edge();
+    (void)pc_pad_sdl_touch_take_dirty();
+#endif
+}
 
 static void set_err(char *err, size_t n, const char *fmt, ...) {
     va_list ap;
@@ -294,6 +351,13 @@ PcVideo *pc_video_open_player_with_options(int scale, int pace, const PcUserConf
         }
     }
     pc_app_identity_init();    /* before the first window: the desktop's name for it (app_identity.h) */
+#ifdef PC_IOS
+    /* Defer the home-indicator edge swipe (the first swipe only reveals the indicator) so touches near the bottom do
+     * not accidentally leave the game; fullscreen landscape needs no visible home bar. */
+    if (SDL_GetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR) == NULL) {
+        (void)SDL_SetHintWithPriority(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2", SDL_HINT_DEFAULT);
+    }
+#endif
     probe_failed = !probe_video();
     if (probe_failed) retry_video_hint();
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
@@ -378,6 +442,16 @@ PcVideo *pc_video_open_player_with_options(int scale, int pace, const PcUserConf
     if (v->metal == NULL) {
         SDL_SetRenderVSync(v->renderer, 0);     /* paced by pc_video_present, not by the display */
     }
+    {
+        PcTouchConfig tc = video_touch_config(config);
+#ifndef PC_IOS
+        /* Desktop input stays keyboard/gamepad only unless a test hook explicitly injects touches. */
+        if (getenv("MML_TOUCH_INJECT") == NULL && getenv("MML_TOUCH_FORCE") == NULL) {
+            tc.enabled = 0;
+        }
+#endif
+        pc_pad_sdl_set_touch_config(&tc);
+    }
     if (pc_pad_sdl_init() != 0) {
         set_err(err, err_size, "the pad input could not start: %s", SDL_GetError());
 #ifdef __APPLE__
@@ -390,7 +464,28 @@ PcVideo *pc_video_open_player_with_options(int scale, int pace, const PcUserConf
         return NULL;
     }
     v->pad = 1;
+    video_update_touch_viewport(v);
+    {
+        const char *inject = getenv("MML_TOUCH_INJECT");
+
+        if (inject != NULL && inject[0] != 0 && pc_pad_sdl_touch_script_load(inject) != 0) {
+            fprintf(stderr, "pc_game: touch inject: invalid MML_TOUCH_INJECT script\n");
+        }
+    }
 #ifdef PC_IOS
+    pc_ios_touch_overlay_install(v->window);
+    {
+        PcTouchConfig tc;
+        PcTouchLayout tl;
+        PcTouchSnapshot snap;
+
+        (void)pc_pad_sdl_touch_state(&tc, &tl, &snap);
+        fprintf(stderr, "pc_game: ios touch: enabled=%d layout=%s scale=%d opacity=%d deadzone=%d lefty=%d camera_drag=%d haptic=%d window=%dx%d safe=%.0f,%.0f,%.0f,%.0f\n",
+                tc.enabled, pc_touch_layout_name(tc.layout), tc.scale, tc.opacity, tc.deadzone, tc.lefty,
+                tc.camera_drag, tc.haptic, (int)tl.view_w, (int)tl.view_h,
+                tl.safe_x0 * tl.view_w, tl.safe_y0 * tl.view_h,
+                tl.safe_x1 * tl.view_w, tl.safe_y1 * tl.view_h);
+    }
     if (!v->lifecycle_watch) {
         if (SDL_AddEventWatch(video_lifecycle_watch, v)) {
             v->lifecycle_watch = 1;
@@ -657,6 +752,7 @@ int pc_video_pump(PcVideo *v) {
             pc_pad_sdl_handle_event(&ev);
         }
     }
+    video_update_touch_input(v);
 #ifdef __APPLE__
     if (v->metal != NULL && !v->suspended) {
         int pw = 0, ph = 0;
@@ -776,6 +872,10 @@ void pc_video_set_lifecycle_callback(PcVideo *v, PcVideoLifecycleFn fn, void *us
 void pc_video_lifecycle_pause(PcVideo *v) {
     if (v == NULL) return;
     v->suspended = 1;
+    pc_pad_sdl_release_all();
+#ifdef PC_IOS
+    pc_ios_touch_overlay_refresh();
+#endif
 #ifdef __APPLE__
     if (v->metal != NULL) pc_metal_presenter_set_suspended(v->metal, 1);
 #endif
@@ -784,6 +884,11 @@ void pc_video_lifecycle_pause(PcVideo *v) {
 void pc_video_lifecycle_resume(PcVideo *v) {
     if (v == NULL) return;
     v->suspended = 0;
+    pc_pad_sdl_release_all();
+#ifdef PC_IOS
+    video_update_touch_viewport(v);
+    pc_ios_touch_overlay_refresh();
+#endif
 #ifdef __APPLE__
     if (v->metal != NULL) {
         pc_metal_presenter_set_suspended(v->metal, 0);
@@ -867,6 +972,9 @@ void pc_video_close(PcVideo *v) {
         SDL_RemoveEventWatch(video_lifecycle_watch, v);
         v->lifecycle_watch = 0;
     }
+#endif
+#ifdef PC_IOS
+    pc_ios_touch_overlay_remove();
 #endif
     if (v->pad) {
         pc_pad_sdl_quit();

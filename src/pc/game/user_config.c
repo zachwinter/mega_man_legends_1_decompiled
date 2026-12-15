@@ -20,20 +20,20 @@ static const char *const buttons[PC_USER_BUTTONS] = {
 };
 
 typedef enum {
-    GAME, KEYBOARD, GAMEPAD, DISPLAY, AUDIO, CARDS, LAUNCHER, SECTION_COUNT,
+    GAME, KEYBOARD, GAMEPAD, DISPLAY, TOUCH, AUDIO, CARDS, LAUNCHER, SECTION_COUNT,
     UNKNOWN_SECTION
 } Section;
 
 static const char *const sections[SECTION_COUNT] = {
-    "game", "keyboard", "gamepad", "display", "audio", "cards", "launcher"
+    "game", "keyboard", "gamepad", "display", "touch", "audio", "cards", "launcher"
 };
 
 static const char *const section_comments[SECTION_COUNT] = {
     "Game startup", "Keyboard bindings", "Gamepad bindings", "Window and rendering",
-    "Speaker output", "Memory cards", "Launcher settings and recent discs"
+    "On-screen touch controls (iOS)", "Speaker output", "Memory cards", "Launcher settings and recent discs"
 };
 
-typedef enum { NUMBER, FULLSCREEN, DISC, BINDING, FILTER, FIT, RENDERER, PRESENTER, GPU_RENDERER, UPSCALER, UPSCALE_QUALITY, FLICKER, PATH } ValueKind;
+typedef enum { NUMBER, FULLSCREEN, DISC, BINDING, FILTER, FIT, RENDERER, PRESENTER, GPU_RENDERER, UPSCALER, UPSCALE_QUALITY, FLICKER, LAYOUT, PATH } ValueKind;
 
 typedef struct {
     Section section;
@@ -45,6 +45,7 @@ typedef struct {
 
 #define FIELD(section, name, kind) {section, #name, kind, offsetof(PcUserConfig, name), 0, 0, 0}
 #define INTEGER(section, name, low, high, fallback) {section, #name, NUMBER, offsetof(PcUserConfig, name), low, high, fallback}
+#define NAMED(section, key, member, kind, low, high, fallback) {section, key, kind, offsetof(PcUserConfig, member), low, high, fallback}
 #define RECENT(n) {LAUNCHER, "recent" #n, PATH, offsetof(PcUserConfig, recent[n - 1]), 0, 0, 0}
 
 static const Field fields[] = {
@@ -62,6 +63,14 @@ static const Field fields[] = {
     FIELD(DISPLAY, upscaler, UPSCALER),
     FIELD(DISPLAY, upscale_quality, UPSCALE_QUALITY),
     FIELD(DISPLAY, fix_flicker, FLICKER),
+    NAMED(TOUCH, "enabled", touch_enabled, NUMBER, 0, 1, 1),
+    NAMED(TOUCH, "opacity", touch_opacity, NUMBER, 15, 100, 55),
+    NAMED(TOUCH, "scale", touch_scale, NUMBER, 50, 150, 100),
+    NAMED(TOUCH, "layout", touch_layout, LAYOUT, 0, 0, 0),
+    NAMED(TOUCH, "deadzone", touch_deadzone, NUMBER, 0, 50, 20),
+    NAMED(TOUCH, "lefty", touch_lefty, NUMBER, 0, 1, 0),
+    NAMED(TOUCH, "camera_drag", touch_camera_drag, NUMBER, 0, 1, 0),
+    NAMED(TOUCH, "haptic", touch_haptic, NUMBER, 0, 1, 1),
     INTEGER(AUDIO, volume, 0, 100, 100),
     INTEGER(AUDIO, mute, 0, 1, 0),
     FIELD(CARDS, card1, PATH),
@@ -83,6 +92,7 @@ static const char *const gpu_renderers[] = {"soft", "metal", "auto"};
 static const char *const upscalers[] = {"off", "fsr1", "metalfx-spatial", "metalfx-temporal"};
 static const char *const upscale_qualities[] = {"native", "quality", "balanced", "performance", "ultra-performance"};
 static const char *const flicker_modes[] = {"off", "on", "f1", "f2"};
+static const char *const touch_layouts[] = {"dpad", "analog"};
 
 const char *pc_user_button_name(int index) {
     return index >= 0 && index < PC_USER_BUTTONS ? buttons[index] : "";
@@ -99,6 +109,14 @@ void pc_user_config_init(PcUserConfig *config) {
     strcpy(config->upscaler, "off");
     strcpy(config->upscale_quality, "quality");
     strcpy(config->fix_flicker, "off");
+    config->touch_enabled = 1;
+    config->touch_opacity = 55;
+    config->touch_scale = 100;
+    strcpy(config->touch_layout, "dpad");
+    config->touch_deadzone = 20;
+    config->touch_lefty = 0;
+    config->touch_camera_drag = 0;
+    config->touch_haptic = 1;
 }
 
 static Field field_at(int index) {
@@ -228,6 +246,10 @@ static int apply_value(PcUserConfig *config, Field field, const char *path, cons
         case FLICKER:
             i = choice(value, flicker_modes, sizeof(flicker_modes) / sizeof(*flicker_modes));
             strcpy(out, i < 0 ? "off" : value);
+            return i >= 0;
+        case LAYOUT:
+            i = choice(value, touch_layouts, sizeof(touch_layouts) / sizeof(*touch_layouts));
+            strcpy(out, i < 0 ? "dpad" : value);
             return i >= 0;
         case DISC:
             return parse_path(path, value, out, quoted_disc, quoted_disc && *value == '"');
@@ -365,6 +387,7 @@ static const char config_template[] =
     "scale=2\nfullscreen=false\n# audio_latency=67\n\n"
     "[keyboard]\n# cross=Z\n\n[gamepad]\n# cross=south\n\n"
     "[display]\n# monitor=0\n# filter=nearest\n# fit=4:3\n# renderer=auto\n# presenter=auto\n# gpu_renderer=soft\n# gpu_scale=0\n# upscaler=off\n# upscale_quality=quality\n# fix_flicker=off\n\n"
+    "[touch]\n# enabled=1\n# opacity=55\n# scale=100\n# layout=dpad\n# deadzone=20\n# lefty=0\n# camera_drag=0\n# haptic=1\n\n"
     "[audio]\n# volume=100\n# mute=0\n\n"
     "[cards]\n# card1=\n# card2=0\n# card2_path=\n\n"
     "[launcher]\n# skip=0\n# recent1=\n# recent2=\n# recent3=\n# recent4=\n"
@@ -490,6 +513,9 @@ static int value_text(const PcUserConfig *config, Field field, char out[INI_LINE
         case FLICKER:
             capacity = PC_USER_FLICKER_MAX;
             break;
+        case LAYOUT:
+            capacity = PC_USER_TOUCH_LAYOUT_MAX;
+            break;
         case BINDING:
             capacity = PC_USER_BINDING_MAX;
             break;
@@ -504,6 +530,7 @@ static int value_text(const PcUserConfig *config, Field field, char out[INI_LINE
     if (field.kind == UPSCALER && choice(value, upscalers, sizeof(upscalers) / sizeof(*upscalers)) < 0) return -1;
     if (field.kind == UPSCALE_QUALITY && choice(value, upscale_qualities, sizeof(upscale_qualities) / sizeof(*upscale_qualities)) < 0) return -1;
     if (field.kind == FLICKER && choice(value, flicker_modes, sizeof(flicker_modes) / sizeof(*flicker_modes)) < 0) return -1;
+    if (field.kind == LAYOUT && choice(value, touch_layouts, sizeof(touch_layouts) / sizeof(*touch_layouts)) < 0) return -1;
     if (field.kind == BINDING && path_needs_quotes(value)) return -1;
     strcpy(out, field.kind == BINDING && !*value ? "default" : value);
     return 0;

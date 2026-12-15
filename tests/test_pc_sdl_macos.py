@@ -99,6 +99,7 @@ VIDEO_RUNTIME_PROBE = r'''
 #include <SDL3/SDL.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int n_checks, n_failed;
@@ -289,6 +290,30 @@ int main(void) {
         pc_video_measure(v);
         CHECK(pc_video_present(v, pic, 256, 240, err, sizeof(err)) == 0);
         pc_video_close(v);
+    }
+
+    /* MML_TOUCH_INJECT hook: a scripted touch drives the real video pump -> pad_sdl -> pad mask path. */
+    {
+        PcTouchConfig tcfg;
+        PcTouchLayout tlayout;
+        PcTouchRegion r;
+        char script[160];
+
+        pc_touch_config_init(&tcfg);
+        pc_touch_layout_compute(&tcfg, 320.0f, 240.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tlayout);
+        r = tlayout.region[PC_TOUCH_TARGET_CROSS];
+        snprintf(script, sizeof(script), "0:down:41:%.5f:%.5f;1:up:41", (double)r.cx, (double)r.cy);
+        CHECK(setenv("MML_TOUCH_INJECT", script, 1) == 0);
+        v = pc_video_open(1, 0, err, sizeof(err));
+        CHECK(v != NULL);
+        if (v) {
+            CHECK(pc_video_pump(v) == 0);
+            CHECK((pc_pad_sdl_mask() & PC_PAD_CROSS) != 0);
+            CHECK(pc_video_pump(v) == 0);
+            CHECK((pc_pad_sdl_mask() & PC_PAD_CROSS) == 0);
+            pc_video_close(v);
+        }
+        unsetenv("MML_TOUCH_INJECT");
     }
 
     if (n_failed) { printf("pc-sdl-video-probe: FAIL (%d of %d)\n", n_failed, n_checks); return 1; }
@@ -996,6 +1021,71 @@ int main(void) {
     CHECK(SDL_SetJoystickVirtualButton(pa, SDL_GAMEPAD_BUTTON_EAST, false));
     SDL_UpdateJoysticks();
 
+    /* touch controls (issue #29): layout/hit-test/script/multitouch mask ORed with the gamepad */
+    {
+        PcTouchConfig tcfg;
+        PcTouchLayout tlayout;
+        PcTouchSnapshot tsnap;
+        PcTouchRegion r;
+        SDL_Event e;
+        char script[160];
+
+        pc_touch_config_init(&tcfg);
+        pc_pad_sdl_set_touch_config(&tcfg);
+        pc_pad_sdl_touch_set_viewport(844, 390, 59, 0, 59, 21);
+        CHECK(pc_pad_sdl_touch_enabled());
+        CHECK(pc_pad_sdl_touch_state(&tcfg, &tlayout, &tsnap));
+        CHECK(tlayout.region[PC_TOUCH_TARGET_CROSS].present);
+        r = tlayout.region[PC_TOUCH_TARGET_DPAD];
+        memset(&e, 0, sizeof(e));
+        e.type = SDL_EVENT_FINGER_DOWN; e.tfinger.touchID = 1; e.tfinger.fingerID = 21;
+        e.tfinger.x = r.cx + r.rx * 0.6f; e.tfinger.y = r.cy;
+        pc_pad_sdl_handle_event(&e);
+        CHECK(pc_pad_sdl_mask() == PC_PAD_RIGHT);
+        CHECK(pc_pad_sdl_touch_take_press_edge() != 0);
+        CHECK(!pc_pad_sdl_touch_take_press_edge());
+        r = tlayout.region[PC_TOUCH_TARGET_CROSS];
+        memset(&e, 0, sizeof(e));
+        e.type = SDL_EVENT_FINGER_DOWN; e.tfinger.touchID = 1; e.tfinger.fingerID = 22;
+        e.tfinger.x = r.cx; e.tfinger.y = r.cy;
+        pc_pad_sdl_handle_event(&e);
+        CHECK(pc_pad_sdl_mask() == (PC_PAD_RIGHT | PC_PAD_CROSS));
+        /* gamepad input coexists (OR) with touch */
+        CHECK(SDL_SetJoystickVirtualButton(pa, SDL_GAMEPAD_BUTTON_WEST, true));
+        SDL_UpdateJoysticks();
+        CHECK(pc_pad_sdl_mask() == (PC_PAD_RIGHT | PC_PAD_CROSS | PC_PAD_SQUARE));
+        CHECK(SDL_SetJoystickVirtualButton(pa, SDL_GAMEPAD_BUTTON_WEST, false));
+        SDL_UpdateJoysticks();
+        CHECK(pc_pad_sdl_mask() == (PC_PAD_RIGHT | PC_PAD_CROSS));
+        /* focus loss releases every touch finger */
+        memset(&e, 0, sizeof(e)); e.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+        pc_pad_sdl_handle_event(&e);
+        CHECK(pc_pad_sdl_mask() == 0);
+        /* camera/analog layouts and geometry changes release held fingers */
+        r = tlayout.region[PC_TOUCH_TARGET_CROSS];
+        memset(&e, 0, sizeof(e));
+        e.type = SDL_EVENT_FINGER_DOWN; e.tfinger.touchID = 1; e.tfinger.fingerID = 23;
+        e.tfinger.x = r.cx; e.tfinger.y = r.cy;
+        pc_pad_sdl_handle_event(&e);
+        CHECK(pc_pad_sdl_mask() == PC_PAD_CROSS);
+        pc_pad_sdl_touch_set_viewport(390, 844, 0, 59, 0, 59);
+        CHECK(pc_pad_sdl_mask() == 0);
+        (void)pc_pad_sdl_touch_take_dirty();
+        /* injection script: down at frame 0, up at frame 1 */
+        pc_pad_sdl_touch_set_viewport(844, 390, 59, 0, 59, 21);
+        pc_touch_layout_compute(&tcfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &tlayout);
+        r = tlayout.region[PC_TOUCH_TARGET_CROSS];
+        snprintf(script, sizeof(script), "0:down:31:%.5f:%.5f;1:up:31", (double)r.cx, (double)r.cy);
+        CHECK(pc_pad_sdl_touch_script_load(script) == 0);
+        pc_pad_sdl_touch_script_tick();
+        CHECK(pc_pad_sdl_mask() == PC_PAD_CROSS);
+        pc_pad_sdl_touch_script_tick();
+        CHECK(pc_pad_sdl_mask() == 0);
+        CHECK(pc_pad_sdl_touch_script_load("bogus") == -1);
+        CHECK(pc_pad_sdl_touch_script_load("") == 0);
+        pc_pad_sdl_set_touch_config(NULL);
+    }
+
     detach_pad(pa, ida);
     CHECK(pc_pad_sdl_gamepad_count() == 0);
     CHECK(pc_pad_sdl_mask() == 0);
@@ -1008,7 +1098,7 @@ int main(void) {
 }
 '''
 
-SDL_SOURCES = ["src/pc/sdl/video.c", "src/pc/sdl/pad_sdl.c", "src/pc/sdl/app_identity.c",
+SDL_SOURCES = ["src/pc/sdl/video.c", "src/pc/sdl/pad_sdl.c", "src/pc/runtime/touch_pad.c", "src/pc/sdl/app_identity.c",
                "src/pc/gpu/presenter.c", "src/pc/gpu/temporal.c", "src/pc/gpu/cap_policy.c",
                "src/pc/gpu/gpu_front.c", "src/pc/gpu/flicker.c", "src/pc/gpu/gpu_soft.c",
                "src/pc/gpu/gpu_classic.c", "src/pc/gpu/metal/metal_presenter.mm"]
@@ -1090,6 +1180,7 @@ void ps1_fatal(const char *fmt, ...) { (void)fmt; __builtin_trap(); }
     defines = ["-DSDL_GetTicksNS=__wrap_SDL_GetTicksNS", "-DSDL_DelayNS=__wrap_SDL_DelayNS",
                "-DSDL_RenderPresent=__wrap_SDL_RenderPresent"]
     sources = [str(ROOT / "tests/pc_pacing.c"), str(ROOT / "src/pc/sdl/video.c"), str(ROOT / "src/pc/sdl/pad_sdl.c"),
+               str(ROOT / "src/pc/runtime/touch_pad.c"),
                str(ROOT / "src/pc/sdl/app_identity.c"), str(ROOT / "src/pc/gpu/presenter.c"),
                str(ROOT / "src/pc/gpu/temporal.c"), str(ROOT / "src/pc/gpu/cap_policy.c"),
                str(ROOT / "src/pc/gpu/gpu_front.c"), str(ROOT / "src/pc/gpu/flicker.c"),
@@ -1125,7 +1216,7 @@ def test_darwin_audio_dummy_device_latency_gain_mute_and_fallback(tmp_path):
 
 
 def test_darwin_pad_sdl_keyboard_and_virtual_gamepad_on_dummy(tmp_path):
-    prog = compile_probe(tmp_path, "pad_probe", PAD_PROBE, ["src/pc/sdl/pad_sdl.c"])
+    prog = compile_probe(tmp_path, "pad_probe", PAD_PROBE, ["src/pc/sdl/pad_sdl.c", "src/pc/runtime/touch_pad.c"])
     p = run([str(prog)])
     assert p.returncode == 0, p.stdout + p.stderr
     assert "pc-sdl-pad-probe: PASS" in p.stdout

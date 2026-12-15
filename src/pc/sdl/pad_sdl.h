@@ -3,6 +3,11 @@
 
 #include "pad.h"
 #include "pad_defaults.h"
+#include "../runtime/touch_pad.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #include <SDL3/SDL.h>
 
@@ -46,5 +51,32 @@ void pc_pad_sdl_handle_event(const SDL_Event *event);
 u16 pc_pad_sdl_mask(void);
 /* The gamepads open now. */
 int pc_pad_sdl_gamepad_count(void);
+
+/* On-screen touch controls (issue #29): the touch layout/hit map is the pure-C layer of touch_pad.h; these calls wire
+ * its mask into pc_pad_sdl_mask (ORed with keyboard/gamepad), feed SDL finger events, and keep the viewport/safe area
+ * current. The native UIKit overlay draws the same layout. */
+void pc_pad_sdl_set_touch_config(const PcTouchConfig *config);
+/* Window size and safe-area insets in points (left/top/right/bottom from the window edges). Recomputes the layout and
+ * releases held touches when the geometry changes. */
+void pc_pad_sdl_touch_set_viewport(int width, int height, int safe_left, int safe_top, int safe_right, int safe_bottom);
+void pc_pad_sdl_touch_release_all(void);
+/* Releases every held keyboard key, touch and order-independent gamepad state (focus loss, app pause/resume). */
+void pc_pad_sdl_release_all(void);
+int pc_pad_sdl_touch_enabled(void);
+/* Copies the current touch config/layout/snapshot for drawing or diagnostics; 1 when an enabled layout exists. */
+int pc_pad_sdl_touch_state(PcTouchConfig *config, PcTouchLayout *layout, PcTouchSnapshot *snapshot);
+/* 1 once after touch state or geometry changed since the last call (overlay redraw). */
+int pc_pad_sdl_touch_take_dirty(void);
+/* 1 when a new touch button bit was pressed since the last call (haptic feedback). */
+int pc_pad_sdl_touch_take_press_edge(void);
+/* Test hook: a comma/semicolon-separated list of FRAME:down|move|up|cancel:ID[:X:Y] events in normalized
+ * window coordinates, fired one pump per call to pc_pad_sdl_touch_script_tick. Returns 0 (empty or valid), -1 on a
+ * malformed script. */
+int pc_pad_sdl_touch_script_load(const char *spec);
+void pc_pad_sdl_touch_script_tick(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* PC_PAD_SDL_H */

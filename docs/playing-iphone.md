@@ -140,6 +140,76 @@ render-target reads), which R1 needs for mask/blend/dither read-modify-write. Th
 uses the software GPU through the Metal presenter. R1 and MetalFX device behavior is validated on hardware in
 issue #30; see the device checklist in [Building and running on iOS](building-ios.md).
 
+## Touch controls and controllers
+
+The game is playable without a keyboard or a physical controller. In landscape the 4:3 picture is centred and the
+on-screen controls are laid out inside the window's safe area (clear of the Dynamic Island/notch and the home
+indicator):
+
+- **Left side:** virtual **d-pad** (default) or **left analog** stick (`layout=analog`), mapped to the PS1 d-pad
+  directions with 8-way diagonals. A 20 % centre deadzone ignores accidental light touches (`deadzone=0..50`).
+- **Right side:** **△ Triangle**, **□ Square**, **○ Circle**, **✕ Cross** in a diamond (Triangle top, Square left,
+  Circle right, Cross bottom).
+- **Shoulders:** **L1/L2** at the top-left, **R1/R2** at the top-right. L1/R1 also turn the camera as on the
+  keyboard/gamepad defaults.
+- **Top centre:** **SELECT** and **START**. START opens the game's menus/skips scenes, SELECT is the PS1 Select
+  button. There is no separate system pause button: backgrounding the app pauses the game, and the existing
+  **three-finger long-press** on the game screen opens the **Disc Image → Replace Disc Image…** menu.
+
+Touches are multitouch-safe: a finger is captured by the control it starts on, so moving with the left thumb while
+firing with the right (and holding a shoulder) works at the same time. Finger IDs on the virtual d-pad keep steering
+while the thumb slides (clamped to the control), a face/shoulder button releases when slid far off and re-presses when
+slid back, and touches that start on the empty gameplay area are ignored (unless camera drag is enabled below) so
+resting a palm on the screen does not press buttons. Touches are released on focus loss, backgrounding and resume, so
+no button stays stuck. The overlay is a non-interactive view above the Metal/SDL picture; it does not intercept
+touches from SDL or the three-finger Disc Image gesture. The app is landscape-only, `UIRequiresFullScreen`, hides the
+status bar and defers the home-indicator edge swipe; the first swipe only reveals the indicator.
+
+**Optional touch camera drag:** with `camera_drag=1` in `[touch]`, a horizontal drag that starts on empty screen area
+outside the controls turns the camera left (L1) or right (R1) past a small threshold; vertical movement is ignored and
+returning to the start releases it. It is off by default so stray touches cannot turn the camera; the L1/R1 buttons
+always work.
+
+**Touch settings** live in the `[touch]` section of `config.ini` (`Documents/Mega Man Legends PC/config.ini`, visible
+in Files; edit while the game is closed, then relaunch). Invalid values warn on stderr and use the default:
+
+| `[touch]` key | Values and default |
+|---|---|
+| `enabled` | `1` (default) shows the overlay; `0` disables the touch controls completely (controller/keyboard still work). |
+| `opacity` | Integer 15–100 %, default 55. Overall overlay transparency. |
+| `scale` | Integer 50–150 %, default 100. Control size; layouts clamp to stay inside the safe area. |
+| `layout` | `dpad` (default) or `analog` for the left movement control. |
+| `deadzone` | Integer 0–50, percent of the movement control radius, default 20. Larger ignores more movement near the centre. |
+| `lefty` | `0` (default) or `1`: swap the movement control and face-button sides; L/R shoulder groups stay on the left/right. |
+| `camera_drag` | `0` (default) or `1`: horizontal drag on empty area maps to L1/R1 camera turn. |
+| `haptic` | `1` (default) or `0`: light haptic tap when a touch button is newly pressed (physical device only). |
+
+**Bluetooth controllers:** MFi, Xbox, DualSense/DualShock and other controllers supported by iOS's Game Controller
+framework work through SDL3's gamepad layer. Pair the controller in the iOS **Settings → Bluetooth** screen (or use
+the controller's pairing mode), then launch or return to the game; connected controllers are opened at startup and
+hot-plugged while playing. Logs show `pc_game: ios input: gamepad connected "<name>"` / `disconnected "<name>"` and
+`pc_game: ios input: N gamepad(s) at startup`.
+
+| PS1 button | Controller default (SDL gamepad) |
+|---|---|
+| `cross`, `circle`, `square`, `triangle` | South (A), East (B), West (X), North (Y) |
+| `l1` / `r1` | Left / right shoulder |
+| `l2` / `r2` | Left / right trigger (above 50 %) |
+| `start` / `select` | Start / Back (View/Share/Select) |
+| `up/down/left/right` | D-pad; the left stick also supplies directions past its dead zone |
+| `l3` / `r3` | Left / right stick click |
+
+Controller input and touch are ORed together, so they coexist: a controller can be used while the overlay stays
+visible, and either can supply a button at any moment. Custom bindings in `[gamepad]` continue to work as on desktop.
+On focus loss, backgrounding, resume and controller disconnect all held touch/key state is released and disconnected
+'gamepads are closed/re-enumerated, so there are no stuck inputs across suspend/resume or unplug/reconnect.
+
+Controller troubleshooting: make sure the controller is paired and awake in Settings → Bluetooth and that
+`[touch] enabled=0` is not needed as a workaround (touch and controller coexist); if the controller is listed in iOS
+but not opened, check the log for the `ios input: gamepad` lines and reconnect it after saving/closing the game. The
+iOS Simulator has no real Bluetooth stack; controller hardware, real multi-touch, haptics and device thermal behavior
+are validated on a physical iPhone/iPad in issue #30.
+
 ## Developer / Simulator notes
 
 The iOS app has no command line. `pc_main.c` still synthesizes the player arguments and keeps these environment
@@ -153,6 +223,7 @@ overrides for smoke tests and local checks (pass them through `SIMCTL_CHILD_*` w
 | `MML_IOS_FRAMES=N` | exit after N game passes |
 | `MML_IOS_ARGS` | extra player arguments (an explicit `--cue`/`--chd` also bypasses onboarding) |
 | `MML_IOS_PRESENTER`, `MML_IOS_GPU_RENDERER`, `MML_IOS_UPSCALER`, `MML_IOS_UPSCALE_QUALITY`, `MML_IOS_SCALE`, `MML_IOS_CARD1`, `MML_IOS_CARD1_SCRATCH` | as in `docs/building-ios.md`; `MML_IOS_SCALE` is the window `--scale`, while the R1 GPU scale is `--gpu-scale N` in `MML_IOS_ARGS` or `gpu_scale=` in `config.ini` (0/unset uses the device default 2 on iPhone, 3 on iPad) |
+| `MML_TOUCH_INJECT` | test hook: comma/semicolon-separated `FRAME:down|move|up|cancel:FINGER_ID[:X:Y]` events at video-pump frames in normalized window coordinates, fed through the real SDL finger -> touch-pad mapping (`FRAME` starts at 0). Logs `pc_game: touch inject: ... mask=0x...`; on desktop it also forces the touch path on, and in the Simulator it drives touch-only runs without UI automation |
 
 `simctl` has no UI tap injection, so the Files picker itself is a manual step (tap **Import Disc Image…**, choose
 a file, confirm the game reaches the title). The import backend, config persistence, relaunch skip, replacement and
@@ -161,5 +232,7 @@ invalid-file rejection are checked programmatically with `MML_IOS_IMPORT_SOURCE`
 
 Known limitations: the Files picker needs a `.cue` and its `.bin` selected together (it does not browse a folder);
 a standalone `.bin` import assumes one `MODE2/2352` track; the in-game replacement menu appears in the current
-window on the next launch rather than restarting the running game; app icon/launch assets, touch controls and a
-full options screen remain later iOS issues.
+window on the next launch rather than restarting the running game; touch control settings are edited in `config.ini`
+(no in-game options screen yet); app icon/launch assets and a full options screen remain later iOS issues. Physical
+multi-touch, haptics, Bluetooth controller hardware and device rendering/thermal behavior are validated on hardware
+in issue #30.

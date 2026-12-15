@@ -54,6 +54,16 @@ int pc_ios_first_run(const char *config_path, const char *documents);
  * calls it once the SDL window exists (non-headless runs). */
 void pc_ios_install_replace_gesture(void);
 
+/* On-screen touch controls overlay and haptics (issue #29). The native UIKit overlay draws the pure-C touch layout
+ * from src/pc/runtime/touch_pad.h (same geometry the SDL finger events hit-test) as a non-interactive sibling above the
+ * SDL/Metal view; touches pass through to SDL. Install once the SDL window exists (pc_video_open), refresh when the
+ * touch state/layout changes (pc_video_pump), and remove before the window is destroyed. */
+void pc_ios_touch_overlay_install(void *sdl_window);
+void pc_ios_touch_overlay_refresh(void);
+void pc_ios_touch_overlay_remove(void);
+/* Light UIImpactFeedbackGenerator tap for a new touch button press (no-op on Simulator / when unavailable). */
+void pc_ios_haptic_tap(void);
+
 #ifdef __cplusplus
 }
 #endif
