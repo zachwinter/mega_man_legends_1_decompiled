@@ -35,6 +35,10 @@
 #include "metal_presenter.h"
 #include "cap_policy.h"
 
+extern "C" {
+#include "pc_log.h"
+}
+
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -572,6 +576,9 @@ static void sync_drawable_size(PcMetalPresenter *p) {
             p->layer.drawableSize = CGSizeMake((CGFloat)w, (CGFloat)h);
             p->temporal_pending_reset = 1;
             p->temporal_last_serial = 0;
+            PC_LOG_INFO("metal", "drawable %ux%u layer=%.0fx%.0f bounds=%.0fx%.0f scale=%.1f", w, h,
+                        p->layer.drawableSize.width, p->layer.drawableSize.height, p->layer.bounds.size.width,
+                        p->layer.bounds.size.height, p->layer.contentsScale);
         }
     }
 }
@@ -1623,7 +1630,15 @@ int pc_metal_presenter_render(PcMetalPresenter *p, const u8 *rgb, u32 w, u32 h, 
             p->pending = nil;
         }
         id<CAMetalDrawable> drawable = [p->layer nextDrawable];
-        if (drawable == nil) return 0;  /* occluded/minimised: no frame to present */
+        if (drawable == nil) {
+            static int nil_logged;
+            if (!nil_logged) {
+                nil_logged = 1;
+                PC_LOG_WARN("metal", "nextDrawable nil layer=%.0fx%.0f bounds=%.0fx%.0f", p->layer.drawableSize.width,
+                            p->layer.drawableSize.height, p->layer.bounds.size.width, p->layer.bounds.size.height);
+            }
+            return 0;  /* occluded/minimised: no frame to present */
+        }
         id<MTLCommandBuffer> cmd = [p->queue commandBuffer];
         if (cmd == nil) {
             set_err(err, err_size, "cannot create a Metal command buffer");
@@ -1726,7 +1741,16 @@ int pc_metal_presenter_render_gpu_ex(PcMetalPresenter *p, void *color_texture, v
             p->pending = nil;
         }
         id<CAMetalDrawable> drawable = [p->layer nextDrawable];
-        if (drawable == nil) return 0;
+        if (drawable == nil) {
+            static int nil_gpu_logged;
+            if (!nil_gpu_logged) {
+                nil_gpu_logged = 1;
+                PC_LOG_WARN("metal", "GPU nextDrawable nil layer=%.0fx%.0f bounds=%.0fx%.0f",
+                            p->layer.drawableSize.width, p->layer.drawableSize.height, p->layer.bounds.size.width,
+                            p->layer.bounds.size.height);
+            }
+            return 0;
+        }
         id<MTLCommandBuffer> cmd = [p->queue commandBuffer];
         if (cmd == nil) {
             set_err(err, err_size, "cannot create a Metal command buffer");
@@ -2020,6 +2044,14 @@ int pc_metal_presenter_present(PcMetalPresenter *p, char *err, size_t err_size) 
         id<CAMetalDrawable> drawable = p->pending_drawable;
         p->pending = nil;
         p->pending_drawable = nil;
+        {
+            static int first_present_logged;
+            if (!first_present_logged) {
+                first_present_logged = 1;
+                PC_LOG_INFO("metal", "first present committed: drawable=%ux%u layer=%.0fx%.0f", p->drawable_w,
+                            p->drawable_h, p->layer.drawableSize.width, p->layer.drawableSize.height);
+            }
+        }
         [cmd presentDrawable:drawable];
         [cmd commit];
         [cmd waitUntilScheduled];

@@ -182,6 +182,7 @@
 #include "../launcher/launcher.h"
 #endif
 #include "video.h"
+#include "pc_log.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -332,6 +333,7 @@ static int usage(const char *why) {
 }
 
 static int setup_error(const char *what, const char *why) {
+    PC_LOG_ERROR("boot", "setup error: %s: %s", what, why);
     fprintf(stderr, "pc_game: setup error: %s: %s\n", what, why);
     return 2;
 }
@@ -345,6 +347,8 @@ static int have_support_at, support_at_done;
 static void on_frames_reached(void) {
     int failed = pc_frontend_missed_dumps(frontend) != 0;
 
+    PC_LOG_INFO("boot", "frame limit reached: frames=%u pass=%u vblank=%u stage=%d", frame_limit,
+                pc_hooks_frames_completed(), pc_clock_vblanks(), (int)Game_stage);
     printf("pc_game: frames %u reached\n", frame_limit);
     fflush(stdout);
     if (have_support_at && !support_at_done) {
@@ -386,6 +390,8 @@ static void exit_if_done(void) {
 static void on_cd_finish(void) {
     char err[PC_CD_ERR_SIZE];
 
+    PC_LOG_INFO("boot", "cd request finish: pass=%u vblank=%u stage=%d window=0x%08x", pc_hooks_frames_completed(),
+                pc_clock_vblanks(), (int)Game_stage, *PS1_P(const u32, PS1_STAGE_WINDOW));
     if (take_checkpoint(PC_RAMHASH_CD_FINISH, err, sizeof(err)) != 0) {
         ps1_fatal("ramhash: %s", err);
     }
@@ -940,20 +946,39 @@ int main(int argc, char **argv) {
         char ios_err[256];
 
         (void)pc_ios_runtime_init();
+        pc_log_init();
         if (pc_user_paths_for(PC_USER_PLATFORM_IOS, &ios_paths, ios_err, sizeof(ios_err)) != 0) {
             fprintf(stderr, "pc_game: ios paths: %s\n", ios_err);
             return 1;
         }
+        if (pc_ios_log_tee_start(ios_paths.data) == 0 && pc_ios_log_tee_path() != NULL) {
+            fprintf(stderr, "pc_game: ios log: %s\n", pc_ios_log_tee_path());
+        }
+        PC_LOG_INFO("boot", "ios sandbox config=%s data=%s card1=%s documents=%s app_support=%s log=%s",
+                    ios_paths.config, ios_paths.data, ios_paths.card1, ios_paths.documents, ios_paths.app_support,
+                    pc_ios_log_tee_path() != NULL ? pc_ios_log_tee_path() : "(console only)");
         if (pc_ios_first_run(ios_paths.config, ios_paths.documents) != 0) {
             fprintf(stderr, "pc_game: ios disc import: cannot start without a valid disc image\n");
             return 2;
         }
         ios_argv = ios_build_argv(&ios_argc);
         if (ios_argc > 0) {
+            int ai;
+            char argbuf[1024] = "";
+            size_t used = 0;
+            for (ai = 0; ai < ios_argc; ai++) {
+                int wrote = snprintf(argbuf + used, sizeof(argbuf) - used, "%s%s", ai ? " " : "", ios_argv[ai]);
+                if (wrote < 0 || (size_t)wrote >= sizeof(argbuf) - used) break;
+                used += (size_t)wrote;
+            }
+            PC_LOG_INFO("boot", "ios args (%d): %s", ios_argc, argbuf);
             argc = ios_argc;
             argv = ios_argv;
         }
     }
+#endif
+#ifndef PC_IOS
+    pc_log_init();
 #endif
 #ifdef PC_GAME_LAUNCHER
     if (argc == 2 && (strcmp(argv[1], "--install-desktop") == 0 || strcmp(argv[1], "--uninstall-desktop") == 0)) {
@@ -1658,13 +1683,19 @@ int main(int argc, char **argv) {
             }
         }
     }
+    PC_LOG_INFO("cd", "opening disc image: %s", cue);
     if (pc_cd_open_image(cue, err, sizeof(err)) != 0) {
+        PC_LOG_ERROR("cd", "open failed: %s", err);
         return setup_error("the disc image", err);
     }
+    PC_LOG_INFO("cd", "disc image open: lba_sectors=%u tracks=%u", pc_cd_image_sector_count(pc_cd_image()),
+                pc_cd_image_track_count(pc_cd_image()));
     if (pc_exe_boot_load(EXE_NAME, want_sha, ps1_from_host(pc_main_bss_start), ps1_from_host(pc_main_bss_end), &exe, err,
                          sizeof(err)) != 0) {
+        PC_LOG_ERROR("boot", "exe boot load failed: %s", err);
         return setup_error(EXE_NAME, err);
     }
+    PC_LOG_INFO("boot", "exe boot load ok: %s", EXE_NAME);
     /* every output of the run is looked at, and compared with every other, before anything is created, opened, truncated or removed: the RAM
      * writer's results, the cards' files (image, temporary and lock of each; a scratch card's file too: it is never written but it is the
      * user's), then each dump destination against all of them and against each other. The cards are only looked at here (no directory, file

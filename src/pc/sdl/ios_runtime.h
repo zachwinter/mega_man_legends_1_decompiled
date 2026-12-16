@@ -43,6 +43,12 @@ int pc_ios_audio_session_set_active(int active);
 int pc_ios_audio_session_reconfigure(void);
 const char *pc_ios_audio_session_category(void);
 
+/* Always-on iOS diagnostic log: tees stdout/stderr (console + file) into <log_dir>/logs/ios-last.log, rotating
+ * the previous file to ios-prev.log. <log_dir> is the app's Documents/Mega Man Legends PC directory. Returns 0 or
+ * -1; MML_IOS_LOG=0 disables the file tee (console stays). Call once from pc_main before game startup. */
+int pc_ios_log_tee_start(const char *log_dir);
+const char *pc_ios_log_tee_path(void);
+
 /* iOS first-run / disc image import (issue #27). Called from pc_main before the game's argument synthesis:
  * runs MML_IOS_IMPORT_SOURCE when set; skips onboarding for an explicit MML_IOS_DISC/MML_IOS_CUE, headless smoke,
  * an explicit --cue/--chd in MML_IOS_ARGS, or a config.ini disc that still validates; otherwise presents the UIKit

@@ -317,6 +317,29 @@ after the run). Manual items stay `MANUAL` in `report.md`/`report.json`: Files p
 and haptics, Bluetooth gamepad pairing, card save/continue across relaunch, suspend/resume and audio route/
 interruption, battery/thermal notes. The report exits non-zero only on an automated failure.
 
+## Diagnostic logging (issues #25-#30)
+
+Every iOS launch writes a session log automatically, even without Xcode or `devicectl --console`:
+
+- `Documents/Mega Man Legends PC/logs/ios-last.log` — stdout/stderr tee of the current launch (previous launch kept as
+  `ios-prev.log`). Visible under **Files → On My iPhone → Mega Man Legends**; with a mounted device the host can read it
+  through `xcrun devicectl device info mountpoint --device <udid>` → `AppDataContainers/<bundle>/Documents/Mega Man Legends PC/logs/`.
+  `MML_IOS_LOG=0` disables the file tee; `MML_IOS_LOG=1` is accepted for compatibility (the tee is always on by default).
+- Structured lines use `pc_game: <monotonic seconds> <LEVEL> <tag> <key=value ...>` (`TRACE/DEBUG/INFO/WARN/ERROR`) from
+  `src/pc/runtime/pc_log.{c,h}`; legacy `pc_game: ...` lines remain and are captured by the same tee.
+- Filter levels with `MML_LOG` (environment): `off`, `error`, `warn`, `info`, `debug`, `trace`, or per-tag overrides such as
+  `MML_LOG=debug,cd=trace,metal=debug` (tags: `boot`, `cd`, `loader`, `game`, `video`, `metal`, `touch`, `ios`, `audio`,
+  `heartbeat`, ...). Default is `info` on iOS and `warn` on desktop; `make ios-device-check` / `pc_game --dump-frame` etc.
+  remain separate high-rate artifacts (`--perf-log`, `--audio-wav`, PNG dumps).
+- What the built-in traces cover: disc path + CUE/BIN/CHD open and sector count, every CD command/read/sector/error, loading
+  font start/end, boot/exe load, pass/vblank heartbeats with `stage`/`window`/`main`/`sub`/CD sector counters, first
+  present/drawable size/layer bounds, touch overlay/frame geometry, lifecycle/audio events, presenter errors and
+  `nextDrawable` failures. Use `MML_LOG=cd=trace,metal=debug,heartbeat=debug` for detailed CD/Metal runs; compile with
+  `PC_JOBS=2 make ios-app` / `make ios-device-app` after changing native code.
+- Crash reports remain in `Settings → Privacy & Security → Analytics & Improvements → Analytics Data` (or
+  `devicectl device copy from --domain-type systemCrashLogs --source pc_game-<timestamp>.ips ...`); include the newest
+  `ios-last.log` plus any `.ips` when reporting a device issue.
+
 ## Simulator smoke (headless and Metal window)
 
 These commands are examples with the iOS 26.5 iPhone 17 Pro device

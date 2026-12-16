@@ -15,6 +15,7 @@
 #include "cd_drive.h"
 #include "cd_model.h"
 #include "runtime.h"
+#include "pc_log.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -83,12 +84,18 @@ void pc_cd_attach_image(PcCdImage *image) {
     g.image = image;
     g.inited = 0;
     drive_power_on_state();
+    PC_LOG_INFO("cd", "image attached: %s sectors=%u tracks=%u",
+                image != NULL ? "open" : "none", image != NULL ? pc_cd_image_sector_count(image) : 0u,
+                image != NULL ? pc_cd_image_track_count(image) : 0u);
 }
 
 int pc_cd_open_image(const char *cue_path, char *err, size_t err_size) {
-    PcCdImage *image = pc_cd_image_open(cue_path, err, err_size);
+    PcCdImage *image;
 
+    PC_LOG_INFO("cd", "pc_cd_open_image: %s", cue_path != NULL ? cue_path : "(null)");
+    image = pc_cd_image_open(cue_path, err, err_size);
     if (image == NULL) {
+        PC_LOG_ERROR("cd", "pc_cd_open_image failed: %s", err != NULL ? err : "");
         return -1;
     }
     pc_cd_attach_image(image);
@@ -185,6 +192,8 @@ static u8 stat_byte(void) {
 }
 
 static void run_callback(CdlCB cb, u8 intr, u8 *resp) {
+    PC_LOG_DEBUG("cd", "callback intr=%u cb=%s resp=%02X %02X", (unsigned)intr, cb != NULL ? "set" : "null",
+                 resp != NULL ? resp[0] : 0, resp != NULL ? resp[1] : 0);
     if (cb != NULL) {
         if (g.depth >= PC_CD_NEST_LIMIT) {
             ps1_fatal("CD callbacks nested %u deep: a callback keeps starting what calls the next one", g.depth);
@@ -279,6 +288,7 @@ static void getlocp_response(u8 *out) {
 static void deliver_command(void) {
     u8 cmd = g.cmd;
 
+    PC_LOG_DEBUG("cd", "deliver command 0x%02X phase=%d now=%llu", cmd, g.cmd_phase, (unsigned long long)g.now);
     if (g.cmd_phase == 1) {
         g.cmd_acked = 1;
     }
@@ -434,7 +444,13 @@ static void deliver_sector(void) {
     u8 resp[8] = {0};
 
     if (g.image == NULL || pc_cd_image_read(g.image, lba, g.raw, err, sizeof(err)) != 0) {
+        PC_LOG_ERROR("cd", "sector read fatal: lba=%d: %s", (int)lba, g.image == NULL ? "no image" : err);
         ps1_fatal("CD read: %s", g.image == NULL ? "no image" : err);
+    }
+    if (g.stats.sectors_read < 8u) {
+        PC_LOG_INFO("cd", "sector delivered: n=%u lba=%d mode=0x%02X", g.stats.sectors_read + 1u, (int)lba, g.mode);
+    } else {
+        PC_LOG_DEBUG("cd", "sector delivered: n=%u lba=%d mode=0x%02X", g.stats.sectors_read + 1u, (int)lba, g.mode);
     }
     g.head_lba = lba;
     g.head_valid = 1;      /* a read with no Setloc and no seek before it (a drive nothing has positioned) gives the head a position too */
@@ -550,9 +566,11 @@ static void wait_until(const int *flag, int expect, const char *what) {
         int64_t step = ticks_to_next_event();
 
         if (step < 0) {
+            PC_LOG_ERROR("cd", "%s: nothing is pending that could complete it", what);
             ps1_fatal("%s: nothing is pending that could complete it", what);
         }
         if (g.now - start + (uint64_t)step > PC_CD_WAIT_LIMIT_TICKS) {
+            PC_LOG_ERROR("cd", "%s: not complete after %u ticks of model time", what, (unsigned)PC_CD_WAIT_LIMIT_TICKS);
             ps1_fatal("%s: not complete after %u ticks of model time", what, (unsigned)PC_CD_WAIT_LIMIT_TICKS);
         }
         step_ticks((uint32_t)step);
@@ -615,6 +633,7 @@ static void drive_init_state(void) {
 }
 
 static void issue(u8 cmd, const u8 *param, u32 nparam, u8 *result) {
+    PC_LOG_DEBUG("cd", "issue command 0x%02X nparam=%u now=%llu", cmd, nparam, (unsigned long long)g.now);
     memset(g.cmd_param, 0, sizeof(g.cmd_param));
     if (nparam != 0) {
         memcpy(g.cmd_param, param, nparam);
@@ -647,10 +666,13 @@ static void run_init_sequence(const char *what) {
  * return the previous value, NULL, the first time. */
 void pc_cd_drive_init(void) {
     if (g.image == NULL) {
+        PC_LOG_ERROR("cd", "CdInit: no disc image is open");
         ps1_fatal("CdInit: no disc image is open (the host calls pc_cd_open_image first)");
     }
+    PC_LOG_INFO("cd", "CdInit: start sectors=%u", pc_cd_image_sector_count(g.image));
     g.stats = (PcCdStats){0};
     run_init_sequence("CdInit");
+    PC_LOG_INFO("cd", "CdInit: complete now=%llu", (unsigned long long)g.now);
     g.mix.val0 = 0x80;
     g.mix.val1 = 0;
     g.mix.val2 = 0x80;
@@ -658,6 +680,7 @@ void pc_cd_drive_init(void) {
 }
 
 void pc_cd_drive_reset(s32 mode) {
+    PC_LOG_INFO("cd", "CdReset: mode=%d", (int)mode);
     if (mode != 0) {
         pc_cd_drive_init();
         return;
@@ -702,6 +725,8 @@ int pc_cd_drive_command(u8 cmd, const u8 *param, u8 *result, int blocking) {
     u32 n = param_count(cmd);
     int has_pos = (cmd == PC_CD_CMD_SEEKP || cmd == PC_CD_CMD_READN || cmd == PC_CD_CMD_READS) && param != NULL;
 
+    PC_LOG_INFO("cd", "%s command=0x%02X blocking=%d has_pos=%d now=%llu", what, cmd, blocking, has_pos,
+                (unsigned long long)g.now);
     require_inited(what);
     if (n != 0 && param == NULL) {
         ps1_fatal("%s: command 0x%02X takes %u parameter byte(s), the parameter pointer is NULL", what, cmd, n);
@@ -728,6 +753,7 @@ int pc_cd_drive_command(u8 cmd, const u8 *param, u8 *result, int blocking) {
         wait_until(&g.cmd_acked, 1, what);
         step_ticks(0);
     }
+    PC_LOG_INFO("cd", "%s command=0x%02X complete now=%llu", what, cmd, (unsigned long long)g.now);
     return 1;
 }
 

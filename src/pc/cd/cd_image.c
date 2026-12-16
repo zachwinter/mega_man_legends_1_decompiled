@@ -3,6 +3,7 @@
  * pregaps and audio byte order follow the CHD format in MAME's src/lib/util/cdrom.cpp. */
 #define _FILE_OFFSET_BITS 64
 #include "cd_image.h"
+#include "pc_log.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -404,36 +405,49 @@ PcCdImage *pc_cd_image_open(const char *cue_path, char *err, size_t err_size) {
         }
         fclose(probe);
     }
+    PC_LOG_INFO("cd", "image open: path=%s", cue_path);
     if (is_chd) {
-        return open_chd(cue_path, err, err_size);
+        PcCdImage *chd = open_chd(cue_path, err, err_size);
+        if (chd != NULL) {
+            PC_LOG_INFO("cd", "CHD image open: path=%s sectors=%u tracks=%u", cue_path, chd->sectors, chd->tracks);
+        } else {
+            PC_LOG_ERROR("cd", "CHD image open failed: %s: %s", cue_path, err != NULL ? err : "");
+        }
+        return chd;
     }
 
     text = read_cue_file(cue_path, err, err_size);
     if (text == NULL) {
+        PC_LOG_ERROR("cd", "cue read failed: %s: %s", cue_path, err != NULL ? err : "");
         return NULL;
     }
     r = pc_cd_cue_parse(text, &cue, err, err_size);
     free(text);
     if (r != 0) {
+        PC_LOG_ERROR("cd", "cue parse failed: %s: %s", cue_path, err != NULL ? err : "");
         return NULL;
     }
     if (join_path(cue_path, cue.file, path, sizeof(path)) != 0) {
         set_err(err, err_size, "the FILE path of \"%s\" is too long", cue_path);
+        PC_LOG_ERROR("cd", "cue path too long: %s", cue_path);
         return NULL;
     }
     bin = fopen(path, "rb");
     if (bin == NULL) {
         set_err(err, err_size, "cannot open the image \"%s\" named by \"%s\": %s", path, cue_path, strerror(errno));
+        PC_LOG_ERROR("cd", "bin open failed: %s (from %s): %s", path, cue_path, strerror(errno));
         return NULL;
     }
     if (fseeko(bin, 0, SEEK_END) != 0 || (size = (long long)ftello(bin)) < 0) {
         set_err(err, err_size, "cannot get the size of \"%s\": %s", path, strerror(errno));
+        PC_LOG_ERROR("cd", "bin size failed: %s: %s", path, strerror(errno));
         fclose(bin);
         return NULL;
     }
     if (size == 0 || size % PC_CD_SECTOR_SIZE != 0 || size / PC_CD_SECTOR_SIZE > 0x7FFFFFFF - PC_CD_PREGAP) {
         set_err(err, err_size, "\"%s\" is %lld bytes: not a whole number (at least one) of %d-byte sectors", path, size,
                 PC_CD_SECTOR_SIZE);
+        PC_LOG_ERROR("cd", "bin size invalid: %s: %lld bytes", path, size);
         fclose(bin);
         return NULL;
     }
@@ -447,6 +461,7 @@ PcCdImage *pc_cd_image_open(const char *cue_path, char *err, size_t err_size) {
     image->sectors = (u32)(size / PC_CD_SECTOR_SIZE);
     image->tracks = 1;
     image->track[0].frames = image->sectors;
+    PC_LOG_INFO("cd", "CUE/BIN image open: cue=%s bin=%s bytes=%lld sectors=%u", cue_path, path, size, image->sectors);
     return image;
 }
 
@@ -536,8 +551,10 @@ int pc_cd_image_read(PcCdImage *image, s32 lba, u8 *out, char *err, size_t err_s
         fread(out, 1, PC_CD_SECTOR_SIZE, image->bin) != PC_CD_SECTOR_SIZE) {
         set_err(err, err_size, "reading sector %d of the image failed: %s", (int)lba,
                 ferror(image->bin) ? strerror(errno) : "short read");
+        PC_LOG_ERROR("cd", "sector read failed: lba=%d: %s", (int)lba, err != NULL ? err : "short read");
         return -1;
     }
+    PC_LOG_TRACE("cd", "sector read ok: lba=%d", (int)lba);
     return 0;
 }
 

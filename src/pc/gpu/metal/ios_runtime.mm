@@ -13,14 +13,136 @@
 
 #include "ios_runtime.h"
 #include "pad_sdl.h"
+extern "C" {
+#include "pc_log.h"
+}
 #include "touch_pad.h"
 #include "../game/user_import.h"
 #include "../game/user_paths.h"
 
 #include <dispatch/dispatch.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
+
+
+/* ---- always-on iOS diagnostic log tee (stdout/stderr -> console + file) ------------------------------------ */
+
+static int tee_started;
+static int tee_pipe_read = -1;
+static int tee_log_fd = -1;
+static int tee_saved_out = -1;
+static int tee_saved_err = -1;
+static pthread_t tee_thread;
+static char tee_log_path[PATH_MAX];
+
+static void tee_write_all(int fd, const char *buf, size_t len) {
+    while (len > 0) {
+        ssize_t n = write(fd, buf, len);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        buf += n;
+        len -= (size_t)n;
+    }
+}
+
+static void *tee_reader(void *arg) {
+    char buf[4096];
+    ssize_t n;
+
+    (void)arg;
+    while ((n = read(tee_pipe_read, buf, sizeof(buf))) != 0) {
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (tee_saved_out >= 0) tee_write_all(tee_saved_out, buf, (size_t)n);
+        if (tee_saved_err >= 0) tee_write_all(tee_saved_err, buf, (size_t)n);
+        if (tee_log_fd >= 0) tee_write_all(tee_log_fd, buf, (size_t)n);
+    }
+    return NULL;
+}
+
+static void tee_drain(void) {
+    if (!tee_started) return;
+    fflush(stdout);
+    fflush(stderr);
+    close(STDOUT_FILENO);
+    close(STDERR_FILENO);
+    (void)pthread_join(tee_thread, NULL);
+    if (tee_pipe_read >= 0) close(tee_pipe_read);
+    if (tee_log_fd >= 0) close(tee_log_fd);
+    if (tee_saved_out >= 0) close(tee_saved_out);
+    if (tee_saved_err >= 0) close(tee_saved_err);
+    tee_pipe_read = tee_log_fd = tee_saved_out = tee_saved_err = -1;
+    tee_started = 0;
+}
+
+int pc_ios_log_tee_start(const char *log_dir) {
+    const char *disable = getenv("MML_IOS_LOG");
+    char dir[PATH_MAX], logs[PATH_MAX], latest[PATH_MAX], prev[PATH_MAX];
+    int pipefd[2];
+
+    if (tee_started) return 0;
+    if (disable != NULL && strcmp(disable, "0") == 0) return 0;
+    if (log_dir == NULL || log_dir[0] == 0 || strlen(log_dir) > sizeof(dir) - 32) return -1;
+    snprintf(dir, sizeof(dir), "%s", log_dir);
+    snprintf(logs, sizeof(logs), "%s/logs", dir);
+    (void)mkdir(dir, 0755);
+    (void)mkdir(logs, 0755);
+    snprintf(latest, sizeof(latest), "%s/ios-last.log", logs);
+    snprintf(prev, sizeof(prev), "%s/ios-prev.log", logs);
+    (void)rename(latest, prev);
+    tee_log_fd = open(latest, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
+    if (tee_log_fd < 0) return -1;
+    snprintf(tee_log_path, sizeof(tee_log_path), "%s", latest);
+    if (pipe(pipefd) != 0) {
+        close(tee_log_fd);
+        tee_log_fd = -1;
+        return -1;
+    }
+    tee_saved_out = dup(STDOUT_FILENO);
+    tee_saved_err = dup(STDERR_FILENO);
+    if (tee_saved_out < 0 || tee_saved_err < 0) {
+        close(pipefd[0]); close(pipefd[1]);
+        if (tee_saved_out >= 0) close(tee_saved_out);
+        if (tee_saved_err >= 0) close(tee_saved_err);
+        close(tee_log_fd);
+        tee_saved_out = tee_saved_err = tee_log_fd = -1;
+        return -1;
+    }
+    fflush(NULL);
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+    tee_pipe_read = pipefd[0];
+    if (dup2(pipefd[1], STDOUT_FILENO) < 0 || dup2(pipefd[1], STDERR_FILENO) < 0) {
+        close(pipefd[1]); close(pipefd[0]);
+        tee_saved_out = tee_saved_err = tee_log_fd = -1;
+        return -1;
+    }
+    close(pipefd[1]);
+    if (pthread_create(&tee_thread, NULL, tee_reader, NULL) != 0) {
+        close(tee_pipe_read);
+        tee_pipe_read = -1;
+        tee_saved_out = tee_saved_err = tee_log_fd = -1;
+        return -1;
+    }
+    tee_started = 1;
+    atexit(tee_drain);
+    return 0;
+}
+
+const char *pc_ios_log_tee_path(void) {
+    return tee_started ? tee_log_path : NULL;
+}
 
 static int runtime_ready;
 static int session_started;
@@ -1401,6 +1523,9 @@ void pc_ios_touch_overlay_install(void *sdl_window) {
         [root addSubview:view];
         touch_overlay_view = view;
         pc_ios_touch_overlay_refresh();
+        PC_LOG_INFO("touch", "overlay install root=%.0fx%.0f view=%.0fx%.0f uiwin=%.0fx%.0f",
+                    root.bounds.size.width, root.bounds.size.height, view.bounds.size.width, view.bounds.size.height,
+                    uiwindow.bounds.size.width, uiwindow.bounds.size.height);
         fprintf(stderr, "pc_game: ios touch: overlay installed\n");
     }
 }

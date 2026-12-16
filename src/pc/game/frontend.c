@@ -14,6 +14,7 @@
 #include "gte_state.h"
 #include "hooks.h"
 #include "loading.h"
+#include "pc_log.h"
 #include "runtime.h"
 #include "video.h"
 
@@ -55,6 +56,7 @@ static PcFrontend *active;
 
 /* the game's words a moment's dump line carries: main's data, placed in ps1ram by syms.ld */
 extern s8 Game_stage;
+extern u8 D_800C1B10[];
 extern u32 D_80098934[];                /* the current display buffer (a GameDB address) */
 
 static void set_err(char *err, size_t n, const char *what) {
@@ -342,7 +344,11 @@ static void start_loading_text(void) {
         memcpy(file + i * 0x800, raw + PC_CD_OFF_DATA, 0x800);
     }
     if (i < PC_LOADING_FONT_SECTORS || pc_loading_start(file, sizeof(file)) != 0) {
+        PC_LOG_WARN("loader", "no Loading text: %s", err);
         fprintf(stderr, "pc_game: no Loading text: %s\n", err);
+    } else {
+        PC_LOG_INFO("loader", "loading text ready: font_sectors=%d lba=%u", PC_LOADING_FONT_SECTORS,
+                    (unsigned)PC_LOADING_FONT_LBA);
     }
 }
 
@@ -628,6 +634,15 @@ static void on_pass(const PcPassEvent *ev) {
     char err[256];
     int i;
 
+    if (ev->pass == 1u || ev->pass % 60u == 0u) {
+        PcCdStats cs;
+
+        pc_cd_get_stats(&cs);
+        PC_LOG_INFO("heartbeat", "pass=%u cd=%u since=%u stage=%d window=0x%08x main=%u sub=%u vblank=%u cd_sectors=%u cd_data=%u cd_xa=%u",
+                    ev->pass, ev->cd, ev->since, (int)Game_stage, *PS1_P(const u32, PS1_STAGE_WINDOW),
+                    (unsigned)D_800C1B10[0], (unsigned)D_800C1B10[1], pc_clock_vblanks(), cs.sectors_read,
+                    cs.data_sectors, cs.xa_to_sink);
+    }
     if (f->temporal != NULL) {
         PcTemporalCamera cam;
         PcTemporalFrame frame;
@@ -684,6 +699,15 @@ static void on_vblank(u32 vblank) {
     uint64_t cpu = f->perf ? stamp(CLOCK_THREAD_CPUTIME_ID) : 0, draw_begin = 0;
 
     pc_display_area(&area);
+    if (vblank % 300u == 0u) {
+        PcCdStats cs;
+
+        pc_cd_get_stats(&cs);
+        PC_LOG_INFO("heartbeat", "vblank=%u pass=%u stage=%d window=0x%08x main=%u sub=%u area=%ux%u paused=%d cd_sectors=%u cd_data=%u",
+                    vblank, pc_hooks_frames_completed(), (int)Game_stage, *PS1_P(const u32, PS1_STAGE_WINDOW),
+                    (unsigned)D_800C1B10[0], (unsigned)D_800C1B10[1], area.w, area.h, pc_lifecycle_paused(),
+                    cs.sectors_read, cs.data_sectors);
+    }
     for (i = 0; i < f->o.ndumps; i++) {
         if (!f->o.dump_is_moment[i] && !f->done[i] && f->o.dump_vblank[i] == vblank) {
             f->done[i] = 1;
@@ -751,12 +775,31 @@ static void on_vblank(u32 vblank) {
         } else
 #endif
         {
+            static int loading_was_showing;
+            int loading_now = 0;
+
             if (n != 0) {
-                (void)pc_loading_draw(rgb, &w, &h, vblank);
+                loading_now = pc_loading_draw(rgb, &w, &h, vblank);
+                if (loading_was_showing && !loading_now) {
+                    PC_LOG_INFO("loader", "loading text ended: first game picture vblank=%u pass=%u stage=%d window=0x%08x area=%ux%u",
+                                vblank, pc_hooks_frames_completed(), (int)Game_stage, *PS1_P(const u32, PS1_STAGE_WINDOW),
+                                area.w, area.h);
+                }
+                loading_was_showing = loading_now;
             }
             draw_begin = f->perf ? stamp(CLOCK_MONOTONIC) - begin : 0;
             if (n == 0 || pc_video_present(f->video, rgb, w, h, err, sizeof(err)) != 0) {
+                PC_LOG_ERROR("video", "software present failed: %s", n == 0 ? "display area does not fit" : err);
                 ps1_fatal("the window: %s", n == 0 ? "the display area does not fit the picture buffer" : err);
+            }
+        }
+        {
+            static int first_present_logged;
+            if (!first_present_logged) {
+                first_present_logged = 1;
+                PC_LOG_INFO("video", "first present attempted: vblank=%u pass=%u path=%s area=%ux%u",
+                            vblank, pc_hooks_frames_completed(), f->gpu != NULL ? "metal-r1" : "software-presenter",
+                            area.w, area.h);
             }
         }
     }

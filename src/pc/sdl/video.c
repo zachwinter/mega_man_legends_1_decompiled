@@ -357,6 +357,12 @@ PcVideo *pc_video_open_player_with_options(int scale, int pace, const PcUserConf
     if (SDL_GetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR) == NULL) {
         (void)SDL_SetHintWithPriority(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2", SDL_HINT_DEFAULT);
     }
+    /* The game is landscape-only. Without this hint SDL treats a RESIZABLE window as allowing every orientation,
+     * overriding Info.plist and starting the window in the device's portrait bounds (wrong overlay layout and
+     * drawable geometry). Match Info.plist's two landscape orientations explicitly. */
+    if (SDL_GetHint(SDL_HINT_ORIENTATIONS) == NULL) {
+        (void)SDL_SetHintWithPriority(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight", SDL_HINT_DEFAULT);
+    }
 #endif
     probe_failed = !probe_video();
     if (probe_failed) retry_video_hint();

@@ -129,6 +129,16 @@ int pc_cardhost_default_path(char *out, size_t size, char *err, size_t err_size)
  * following a link, so no link anywhere on the way is ever crossed. The descriptor is the directory itself from then on: what is done through
  * it cannot be redirected by a change of the name. -1 with errno. */
 static int open_dir_nofollow(const char *path) {
+#if defined(PC_IOS)
+    if (path[0] != '/' || strlen(path) >= PATH_MAX) {
+        errno = EINVAL;
+        return -1;
+    }
+    /* The iOS app sandbox denies opening `/` for traversal (EPERM), even though directories inside the app's own
+     * container are accessible. resolve_name() already canonicalised the ancestor through realpath(); open that
+     * resolved directory directly without following a final symlink. */
+    return open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+#else
     char buf[PATH_ROOM], *tok, *save = NULL;
     int fd, next;
 
@@ -144,6 +154,7 @@ static int open_dir_nofollow(const char *path) {
         fd = next;
     }
     return fd;
+#endif
 }
 
 /* The directories of `h->rest` below the pinned one, made (mode 0755) and each opened through its parent, without following a link; the
