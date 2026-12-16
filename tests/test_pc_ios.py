@@ -385,6 +385,7 @@ def test_ios_card_default_path_uses_container_documents_and_desktop_rules_stay(t
 
 LIFECYCLE_PROBE = r'''
 #include "app_lifecycle.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -849,6 +850,7 @@ def test_import_rejects_bad_plan_and_keeps_config(tmp_path, import_probe):
 TOUCH_PROBE = r"""
 #include "touch_pad.h"
 #include "pad.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -871,6 +873,29 @@ static uint16_t target_pad_bit(int target) {
     }
 }
 
+static void rotary_xy(const PcTouchRegion *r, float deg, float radius, float *x, float *y) {
+    const float pi = 3.14159265358979323846f;
+    float a = deg * pi / 180.0f;
+    *x = r->cx + cosf(a) * radius * r->rx;
+    *y = r->cy + sinf(a) * radius * r->ry;
+}
+
+static void rotary_move(PcTouchPad *pad, uint64_t id, const PcTouchRegion *r, float deg, float radius) {
+    float x, y;
+    rotary_xy(r, deg, radius, &x, &y);
+    pc_touch_pad_finger_motion(pad, id, x, y);
+}
+
+static void rotary_setup(PcTouchConfig *cfg, PcTouchLayout *layout, PcTouchPad *pad, int camera_mode) {
+    pc_touch_config_init(cfg);
+    cfg->layout = PC_TOUCH_LAYOUT_ROTARY;
+    cfg->rotary_camera = camera_mode;
+    pc_touch_config_clamp(cfg);
+    pc_touch_layout_compute(cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, layout);
+    pc_touch_pad_init(pad, cfg);
+    pc_touch_pad_set_layout(pad, layout);
+}
+
 static void test_config_and_layout(void) {
     PcTouchConfig cfg;
     PcTouchLayout layout;
@@ -880,16 +905,47 @@ static void test_config_and_layout(void) {
     CHECK(cfg.enabled == 1 && cfg.layout == PC_TOUCH_LAYOUT_DPAD && cfg.lefty == 0);
     CHECK(cfg.opacity == 55 && cfg.scale == 100 && cfg.deadzone == 20);
     CHECK(cfg.camera_drag == 0 && cfg.haptic == 1);
+    CHECK(cfg.rotary_gain == 100 && cfg.rotary_threshold == 30 && cfg.rotary_hysteresis == 8);
+    CHECK(cfg.rotary_deadzone == 1 && cfg.rotary_activation == 35 && cfg.rotary_invert == 0);
+    CHECK(cfg.rotary_camera == PC_TOUCH_CAMERA_HOLD && cfg.rotary_pulse_period == 8 && cfg.rotary_pulse_duty == 50);
     CHECK(strcmp(pc_touch_layout_name(PC_TOUCH_LAYOUT_DPAD), "dpad") == 0);
     CHECK(strcmp(pc_touch_layout_name(PC_TOUCH_LAYOUT_ANALOG), "analog") == 0);
+    CHECK(strcmp(pc_touch_layout_name(PC_TOUCH_LAYOUT_ROTARY), "rotary") == 0);
     CHECK(pc_touch_layout_parse("analog") == PC_TOUCH_LAYOUT_ANALOG);
+    CHECK(pc_touch_layout_parse("rotary") == PC_TOUCH_LAYOUT_ROTARY);
     CHECK(pc_touch_layout_parse("bogus") == PC_TOUCH_LAYOUT_DPAD);
     CHECK(pc_touch_layout_parse(NULL) == PC_TOUCH_LAYOUT_DPAD);
+    CHECK(strcmp(pc_touch_camera_mode_name(PC_TOUCH_CAMERA_OFF), "off") == 0);
+    CHECK(strcmp(pc_touch_camera_mode_name(PC_TOUCH_CAMERA_HOLD), "hold") == 0);
+    CHECK(strcmp(pc_touch_camera_mode_name(PC_TOUCH_CAMERA_PULSE), "pulse") == 0);
+    CHECK(pc_touch_camera_mode_parse("off") == PC_TOUCH_CAMERA_OFF);
+    CHECK(pc_touch_camera_mode_parse("pulse") == PC_TOUCH_CAMERA_PULSE);
+    CHECK(pc_touch_camera_mode_parse("bogus") == PC_TOUCH_CAMERA_HOLD);
+    CHECK(pc_touch_camera_mode_parse(NULL) == PC_TOUCH_CAMERA_HOLD);
+    /* Reusable validated settings key API (for settings UI #34). */
+    CHECK(pc_touch_config_set_option(&cfg, "layout", "rotary") == 1 && cfg.layout == PC_TOUCH_LAYOUT_ROTARY);
+    CHECK(pc_touch_config_set_option(&cfg, "rotary_gain", "150") == 1 && cfg.rotary_gain == 150);
+    CHECK(pc_touch_config_set_option(&cfg, "rotary_threshold", "45") == 1 && cfg.rotary_threshold == 45);
+    CHECK(pc_touch_config_set_option(&cfg, "rotary_camera", "pulse") == 1 && cfg.rotary_camera == PC_TOUCH_CAMERA_PULSE);
+    CHECK(pc_touch_config_set_option(&cfg, "rotary_invert", "1") == 1 && cfg.rotary_invert == 1);
+    CHECK(pc_touch_config_set_option(&cfg, "rotary_pulse_period", "12") == 1 && cfg.rotary_pulse_period == 12);
+    CHECK(pc_touch_config_set_option(&cfg, "rotary_pulse_duty", "25") == 1 && cfg.rotary_pulse_duty == 25);
+    CHECK(pc_touch_config_set_option(&cfg, "rotary_camera", "bogus") == 0 && cfg.rotary_camera == PC_TOUCH_CAMERA_PULSE);
+    CHECK(pc_touch_config_set_option(&cfg, "rotary_gain", "999") == 0 && cfg.rotary_gain == 150);
+    CHECK(pc_touch_config_set_option(&cfg, "rotary_gain", "-5") == 0 && cfg.rotary_gain == 150);
+    CHECK(pc_touch_config_set_option(&cfg, "unknown", "1") == 0);
+    CHECK(pc_touch_config_set_option(NULL, "layout", "rotary") == 0);
     cfg.opacity = 999; cfg.scale = -5; cfg.deadzone = 99; cfg.layout = 7; cfg.enabled = 2; cfg.lefty = -1;
+    cfg.rotary_gain = 9999; cfg.rotary_threshold = 0; cfg.rotary_hysteresis = 999; cfg.rotary_deadzone = -4;
+    cfg.rotary_activation = 900; cfg.rotary_camera = 9; cfg.rotary_pulse_period = 1; cfg.rotary_pulse_duty = 0;
     pc_touch_config_clamp(&cfg);
     CHECK(cfg.opacity == PC_TOUCH_MAX_OPACITY && cfg.scale == PC_TOUCH_MIN_SCALE);
     CHECK(cfg.deadzone == PC_TOUCH_MAX_DEADZONE && cfg.layout == PC_TOUCH_LAYOUT_DPAD);
     CHECK(cfg.enabled == 1 && cfg.lefty == 1);
+    CHECK(cfg.rotary_gain == PC_TOUCH_MAX_ROTARY_GAIN && cfg.rotary_threshold == PC_TOUCH_MIN_ROTARY_THRESHOLD);
+    CHECK(cfg.rotary_hysteresis == PC_TOUCH_MAX_ROTARY_HYSTERESIS && cfg.rotary_deadzone == 0);
+    CHECK(cfg.rotary_activation == PC_TOUCH_MAX_ROTARY_ACTIVATION && cfg.rotary_camera == PC_TOUCH_CAMERA_HOLD);
+    CHECK(cfg.rotary_pulse_period == PC_TOUCH_MIN_ROTARY_PULSE_PERIOD && cfg.rotary_pulse_duty == PC_TOUCH_MIN_ROTARY_PULSE_DUTY);
 
     pc_touch_config_init(&cfg);
     pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
@@ -950,6 +1006,23 @@ static void test_config_and_layout(void) {
     CHECK(!layout.region[PC_TOUCH_TARGET_DPAD].present && layout.region[PC_TOUCH_TARGET_ANALOG].present);
     CHECK(pc_touch_hit_test(&layout, layout.region[PC_TOUCH_TARGET_ANALOG].cx,
                             layout.region[PC_TOUCH_TARGET_ANALOG].cy) == PC_TOUCH_TARGET_ANALOG);
+
+    /* Rotary layout replaces the movement target with the rotary stick, keeps shoulders/face buttons. */
+    pc_touch_config_init(&cfg);
+    cfg.layout = PC_TOUCH_LAYOUT_ROTARY;
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    CHECK(!layout.region[PC_TOUCH_TARGET_DPAD].present && !layout.region[PC_TOUCH_TARGET_ANALOG].present);
+    CHECK(layout.region[PC_TOUCH_TARGET_ROTARY].present && layout.region[PC_TOUCH_TARGET_CROSS].present);
+    CHECK(layout.region[PC_TOUCH_TARGET_ROTARY].cx < layout.region[PC_TOUCH_TARGET_CROSS].cx);
+    CHECK(pc_touch_hit_test(&layout, layout.region[PC_TOUCH_TARGET_ROTARY].cx,
+                            layout.region[PC_TOUCH_TARGET_ROTARY].cy) == PC_TOUCH_TARGET_ROTARY);
+    for (t = 1; t < PC_TOUCH_TARGET_COUNT; t++) {
+        PcTouchRegion r = layout.region[t];
+        if (!r.present) continue;
+        CHECK(r.cx - r.rx >= layout.safe_x0 - 1e-4f && r.cx + r.rx <= layout.safe_x1 + 1e-4f);
+        CHECK(r.cy - r.ry >= layout.safe_y0 - 1e-4f && r.cy + r.ry <= layout.safe_y1 + 1e-4f);
+        CHECK(pc_touch_hit_test(&layout, r.cx, r.cy) == t);
+    }
 
     pc_touch_config_init(&cfg);
     cfg.lefty = 1;
@@ -1152,11 +1225,254 @@ static void test_camera_drag(void) {
     CHECK(pc_touch_pad_finger_count(&pad) == 0 && pc_touch_pad_mask(&pad) == 0);
 }
 
+static void test_rotary_geometry_and_camera(void) {
+    PcTouchConfig cfg;
+    PcTouchLayout layout;
+    PcTouchPad pad;
+    PcTouchSnapshot snap;
+    PcTouchRegion r;
+
+    rotary_setup(&cfg, &layout, &pad, PC_TOUCH_CAMERA_OFF);
+    r = layout.region[PC_TOUCH_TARGET_ROTARY];
+    {
+        float x, y;
+        rotary_xy(&r, 0.0f, 0.6f, &x, &y);
+        pc_touch_pad_finger_down(&pad, 1, x, y);
+        CHECK(pc_touch_pad_mask(&pad) == PC_PAD_RIGHT);
+        pc_touch_pad_snapshot(&pad, &snap);
+        CHECK(snap.active_targets == PC_TOUCH_TARGET_BIT(PC_TOUCH_TARGET_ROTARY));
+        CHECK(snap.rotary_radius > 0.5f && snap.rotary_dir == 0);
+        CHECK(fabsf(snap.rotary_angle) < 0.01f);
+    }
+    /* Radial deadzone: inside 20 % no arrows; just outside gives the 8-way sector. */
+    rotary_move(&pad, 1, &r, 0.0f, 0.10f);
+    CHECK(pc_touch_pad_mask(&pad) == 0);
+    rotary_move(&pad, 1, &r, 45.0f, 0.70f);
+    CHECK(pc_touch_pad_mask(&pad) == (PC_PAD_RIGHT | PC_PAD_DOWN));
+    rotary_move(&pad, 1, &r, 90.0f, 0.70f);
+    CHECK(pc_touch_pad_mask(&pad) == PC_PAD_DOWN);
+    rotary_move(&pad, 1, &r, 180.0f, 0.70f);
+    CHECK(pc_touch_pad_mask(&pad) == PC_PAD_LEFT);
+    pc_touch_pad_finger_up(&pad, 1);
+
+    /* Rotation travels clockwise (screen y-down) in small steps: after 30 deg engages R1 and holds it. */
+    rotary_setup(&cfg, &layout, &pad, PC_TOUCH_CAMERA_HOLD);
+    r = layout.region[PC_TOUCH_TARGET_ROTARY];
+    pc_touch_pad_finger_down(&pad, 2, r.cx + r.rx * 0.70f, r.cy);
+    CHECK(pc_touch_pad_mask(&pad) == PC_PAD_RIGHT);
+    pc_touch_pad_take_haptic_edges(&pad);
+    rotary_move(&pad, 2, &r, 10.0f, 0.70f);
+    CHECK(pc_touch_pad_mask(&pad) == PC_PAD_RIGHT);      /* 10 deg < 30 threshold */
+    CHECK(pc_touch_pad_take_haptic_edges(&pad) == 0);
+    rotary_move(&pad, 2, &r, 25.0f, 0.70f);
+    CHECK(pc_touch_pad_mask(&pad) == (PC_PAD_DOWN | PC_PAD_RIGHT)); /* 25 deg still below */
+    pc_touch_pad_take_haptic_edges(&pad);
+    rotary_move(&pad, 2, &r, 36.0f, 0.70f);
+    CHECK(pc_touch_pad_mask(&pad) == (PC_PAD_RIGHT | PC_PAD_DOWN | PC_PAD_R1));
+    CHECK(pc_touch_pad_take_haptic_edges(&pad) == PC_PAD_R1);
+    pc_touch_pad_snapshot(&pad, &snap);
+    CHECK(snap.rotary_dir == 1 && snap.rotary_turn > 0.5f);
+    /* Hold mode keeps R1 latched while the finger stops moving. */
+    CHECK(pc_touch_pad_mask(&pad) == (PC_PAD_RIGHT | PC_PAD_DOWN | PC_PAD_R1));
+    pc_touch_pad_finger_up(&pad, 2);
+    CHECK(pc_touch_pad_mask(&pad) == 0);
+}
+
+static void test_rotary_seam_activation_hysteresis_invert(void) {
+    PcTouchConfig cfg;
+    PcTouchLayout layout;
+    PcTouchPad pad;
+    PcTouchSnapshot snap;
+    PcTouchRegion r;
+
+    /* Unwrap across the +-180 deg seam: continuous clockwise motion 150 -> 165 -> -165 -> -150 -> -135. */
+    rotary_setup(&cfg, &layout, &pad, PC_TOUCH_CAMERA_HOLD);
+    r = layout.region[PC_TOUCH_TARGET_ROTARY];
+    rotary_move(&pad, 1, &r, 0.0f, 0.7f);
+    {
+        float x, y;
+        rotary_xy(&r, 150.0f, 0.7f, &x, &y);
+        pc_touch_pad_finger_down(&pad, 1, x, y);
+    }
+    rotary_move(&pad, 1, &r, 165.0f, 0.7f);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_R1) == 0);
+    rotary_move(&pad, 1, &r, -165.0f, 0.7f);   /* +30 deg via seam, unlocks R1 */
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_R1) != 0);
+    pc_touch_pad_finger_up(&pad, 1);
+
+    /* Counter-clockwise rotation engages L1. */
+    pc_touch_pad_finger_down(&pad, 2, r.cx + r.rx * 0.7f, r.cy);
+    rotary_move(&pad, 2, &r, -20.0f, 0.7f);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_L1) == 0);
+    rotary_move(&pad, 2, &r, -40.0f, 0.7f);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_L1) != 0);
+    pc_touch_pad_finger_up(&pad, 2);
+
+    /* Activation radius: twisting close to the centre never engages the camera; returning near centre releases. */
+    cfg.rotary_activation = 50;
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    pc_touch_pad_init(&pad, &cfg);
+    pc_touch_pad_set_layout(&pad, &layout);
+    r = layout.region[PC_TOUCH_TARGET_ROTARY];
+    pc_touch_pad_finger_down(&pad, 3, r.cx + r.rx * 0.4f, r.cy);
+    rotary_move(&pad, 3, &r, 90.0f, 0.4f);
+    CHECK((pc_touch_pad_mask(&pad) & (PC_PAD_L1 | PC_PAD_R1)) == 0);
+    rotary_move(&pad, 3, &r, -90.0f, 0.4f);
+    CHECK((pc_touch_pad_mask(&pad) & (PC_PAD_L1 | PC_PAD_R1)) == 0);
+    /* Moving out past the activation radius seeds the angle; the next twist engages. */
+    rotary_move(&pad, 3, &r, 0.0f, 0.7f);
+    CHECK((pc_touch_pad_mask(&pad) & (PC_PAD_L1 | PC_PAD_R1)) == 0);
+    rotary_move(&pad, 3, &r, 40.0f, 0.7f);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_R1) != 0);
+    rotary_move(&pad, 3, &r, 40.0f, 0.2f);
+    CHECK((pc_touch_pad_mask(&pad) & (PC_PAD_L1 | PC_PAD_R1)) == 0);
+    pc_touch_pad_finger_up(&pad, 3);
+
+    /* Hysteresis: reverse less than hysteresis keeps hold; enough reverse releases; further reverse gets L1. */
+    rotary_setup(&cfg, &layout, &pad, PC_TOUCH_CAMERA_HOLD);
+    cfg.rotary_threshold = 20;
+    cfg.rotary_hysteresis = 10;
+    cfg.rotary_deadzone = 0;
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    pc_touch_pad_init(&pad, &cfg);
+    pc_touch_pad_set_layout(&pad, &layout);
+    r = layout.region[PC_TOUCH_TARGET_ROTARY];
+    pc_touch_pad_finger_down(&pad, 4, r.cx + r.rx * 0.7f, r.cy);
+    rotary_move(&pad, 4, &r, 25.0f, 0.7f);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_R1) != 0);
+    rotary_move(&pad, 4, &r, 20.0f, 0.7f);    /* 5 deg reverse < 10 hysteresis */
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_R1) != 0);
+    rotary_move(&pad, 4, &r, 14.0f, 0.7f);    /* total reverse 11 >= 10 -> release */
+    CHECK((pc_touch_pad_mask(&pad) & (PC_PAD_L1 | PC_PAD_R1)) == 0);
+    rotary_move(&pad, 4, &r, -10.0f, 0.7f);   /* 24 deg further ccw -> L1 */
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_L1) != 0);
+    pc_touch_pad_finger_up(&pad, 4);
+
+    /* Invert: clockwise -> L1. */
+    rotary_setup(&cfg, &layout, &pad, PC_TOUCH_CAMERA_HOLD);
+    cfg.rotary_invert = 1;
+    cfg.rotary_threshold = 20;
+    cfg.rotary_deadzone = 0;
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    pc_touch_pad_init(&pad, &cfg);
+    pc_touch_pad_set_layout(&pad, &layout);
+    r = layout.region[PC_TOUCH_TARGET_ROTARY];
+    pc_touch_pad_finger_down(&pad, 5, r.cx + r.rx * 0.7f, r.cy);
+    rotary_move(&pad, 5, &r, 30.0f, 0.7f);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_L1) != 0 && (pc_touch_pad_mask(&pad) & PC_PAD_R1) == 0);
+    pc_touch_pad_snapshot(&pad, &snap);
+    CHECK(snap.rotary_dir == -1);
+    pc_touch_pad_finger_up(&pad, 5);
+
+    /* Camera off: radial arrows still work, twist does nothing. */
+    rotary_setup(&cfg, &layout, &pad, PC_TOUCH_CAMERA_OFF);
+    r = layout.region[PC_TOUCH_TARGET_ROTARY];
+    pc_touch_pad_finger_down(&pad, 6, r.cx + r.rx * 0.7f, r.cy);
+    rotary_move(&pad, 6, &r, 90.0f, 0.7f);
+    CHECK(pc_touch_pad_mask(&pad) == PC_PAD_DOWN);
+    pc_touch_pad_snapshot(&pad, &snap);
+    CHECK(snap.rotary_dir == 0);
+    pc_touch_pad_finger_up(&pad, 6);
+
+    /* Gain: 200 % engages on 15 raw deg with a 30 deg threshold; 50 % needs 60 raw deg. */
+    rotary_setup(&cfg, &layout, &pad, PC_TOUCH_CAMERA_HOLD);
+    cfg.rotary_gain = 200;
+    cfg.rotary_deadzone = 0;
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    pc_touch_pad_init(&pad, &cfg);
+    pc_touch_pad_set_layout(&pad, &layout);
+    r = layout.region[PC_TOUCH_TARGET_ROTARY];
+    pc_touch_pad_finger_down(&pad, 7, r.cx + r.rx * 0.7f, r.cy);
+    rotary_move(&pad, 7, &r, 16.0f, 0.7f);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_R1) != 0);
+    pc_touch_pad_finger_up(&pad, 7);
+}
+
+static void test_rotary_pulse_and_combined_mask(void) {
+    PcTouchConfig cfg;
+    PcTouchLayout layout;
+    PcTouchPad pad;
+    PcTouchSnapshot snap;
+    PcTouchRegion r, cross;
+    int i, on = 0;
+
+    rotary_setup(&cfg, &layout, &pad, PC_TOUCH_CAMERA_PULSE);
+    cfg.rotary_pulse_period = 4;
+    cfg.rotary_pulse_duty = 50;
+    cfg.rotary_threshold = 20;
+    cfg.rotary_deadzone = 0;
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    pc_touch_pad_init(&pad, &cfg);
+    pc_touch_pad_set_layout(&pad, &layout);
+    r = layout.region[PC_TOUCH_TARGET_ROTARY];
+    cross = layout.region[PC_TOUCH_TARGET_CROSS];
+
+    pc_touch_pad_finger_down(&pad, 1, r.cx + r.rx * 0.7f, r.cy);
+    rotary_move(&pad, 1, &r, 25.0f, 0.7f);
+    CHECK((pc_touch_pad_mask(&pad) & PC_PAD_R1) != 0);
+    pc_touch_pad_take_press_edges(&pad);
+    pc_touch_pad_take_haptic_edges(&pad);
+    /* 4-frame period at 50 % duty: phases 0,1 on; 2,3 off; repeat. No extra haptic on pulse edges. */
+    for (i = 0; i < 8; i++) {
+        int mask = pc_touch_pad_mask(&pad);
+        int should_on = (i % 4) < 2;
+        CHECK(((mask & PC_PAD_R1) != 0) == should_on);
+        CHECK(pc_touch_pad_take_haptic_edges(&pad) == 0);
+        if (should_on) on++;
+        pc_touch_pad_tick(&pad);
+    }
+    CHECK(on == 4);
+    CHECK(pc_touch_pad_mask(&pad) == (PC_PAD_RIGHT | PC_PAD_DOWN | PC_PAD_R1));
+
+    /* Combined mask: rotary (arrows + camera) + face button + shoulder from other fingers coexist. */
+    pc_touch_pad_finger_down(&pad, 2, cross.cx, cross.cy);
+    CHECK(pc_touch_pad_mask(&pad) == (PC_PAD_RIGHT | PC_PAD_DOWN | PC_PAD_R1 | PC_PAD_CROSS));
+    {
+        PcTouchRegion r2 = layout.region[PC_TOUCH_TARGET_R2];
+        pc_touch_pad_finger_down(&pad, 4, r2.cx, r2.cy);
+        CHECK(pc_touch_pad_mask(&pad) == (PC_PAD_RIGHT | PC_PAD_DOWN | PC_PAD_R1 | PC_PAD_CROSS | PC_PAD_R2));
+        pc_touch_pad_snapshot(&pad, &snap);
+        CHECK(snap.finger_count == 3 && (snap.active_targets & PC_TOUCH_TARGET_BIT(PC_TOUCH_TARGET_CROSS)) != 0);
+    }
+    CHECK((snap.active_targets & PC_TOUCH_TARGET_BIT(PC_TOUCH_TARGET_ROTARY)) != 0);
+    /* release-all clears every finger, the rotary latch and any pending pulse */
+    pc_touch_pad_release_all(&pad);
+    CHECK(pc_touch_pad_mask(&pad) == 0 && pc_touch_pad_finger_count(&pad) == 0);
+    for (i = 0; i < 6; i++) {
+        pc_touch_pad_tick(&pad);
+        CHECK(pc_touch_pad_mask(&pad) == 0);
+    }
+    pc_touch_pad_take_haptic_edges(&pad);
+    pc_touch_pad_take_press_edges(&pad);
+
+    /* duty 25 % of period 8 = 2 on-frames */
+    rotary_setup(&cfg, &layout, &pad, PC_TOUCH_CAMERA_PULSE);
+    cfg.rotary_pulse_period = 8;
+    cfg.rotary_pulse_duty = 25;
+    cfg.rotary_threshold = 20;
+    cfg.rotary_deadzone = 0;
+    pc_touch_layout_compute(&cfg, 844.0f, 390.0f, 59.0f, 0.0f, 59.0f, 21.0f, &layout);
+    pc_touch_pad_init(&pad, &cfg);
+    pc_touch_pad_set_layout(&pad, &layout);
+    r = layout.region[PC_TOUCH_TARGET_ROTARY];
+    pc_touch_pad_finger_down(&pad, 3, r.cx + r.rx * 0.7f, r.cy);
+    rotary_move(&pad, 3, &r, 25.0f, 0.7f);
+    on = 0;
+    for (i = 0; i < 16; i++) {
+        if ((pc_touch_pad_mask(&pad) & PC_PAD_R1) != 0) on++;
+        pc_touch_pad_tick(&pad);
+    }
+    CHECK(on == 4);
+}
+
 int main(void) {
     test_config_and_layout();
     test_buttons_and_dpad();
     test_multitouch_and_edges();
     test_camera_drag();
+    test_rotary_geometry_and_camera();
+    test_rotary_seam_activation_hysteresis_invert();
+    test_rotary_pulse_and_combined_mask();
     if (failed) {
         printf("touch_probe: FAIL (%d of %d)\n", failed, checks);
         return 1;
@@ -1177,7 +1493,7 @@ def test_touch_pad_layout_hit_testing_deadzone_multitouch_and_config(tmp_path):
     exe = tmp_path / "touch_probe"
     r = subprocess.run([cc, "-std=gnu17", "-DVERSION_PC", "-DNON_MATCHING", "-funsigned-char",
                         "-Wall", "-Wextra", "-Werror", "-Iinclude", f"-I{ROOT / 'src/pc/runtime'}",
-                        str(src), str(ROOT / "src/pc/runtime/touch_pad.c"), "-o", str(exe)],
+                        str(src), str(ROOT / "src/pc/runtime/touch_pad.c"), "-lm", "-o", str(exe)],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)

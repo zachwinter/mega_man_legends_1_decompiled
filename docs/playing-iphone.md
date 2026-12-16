@@ -156,8 +156,9 @@ The game is playable without a keyboard or a physical controller. In landscape t
 on-screen controls are laid out inside the window's safe area (clear of the Dynamic Island/notch and the home
 indicator):
 
-- **Left side:** virtual **d-pad** (default) or **left analog** stick (`layout=analog`), mapped to the PS1 d-pad
-  directions with 8-way diagonals. A 20 % centre deadzone ignores accidental light touches (`deadzone=0..50`).
+- **Left side:** virtual **d-pad** (default), **left analog** stick (`layout=analog`), or the **rotary touch stick**
+  (`layout=rotary`, below), mapped to the PS1 d-pad directions with 8-way diagonals. A 20 % centre deadzone ignores
+  accidental light touches (`deadzone=0..50`).
 - **Right side:** **△ Triangle**, **□ Square**, **○ Circle**, **✕ Cross** in a diamond (Triangle top, Square left,
   Circle right, Cross bottom).
 - **Shoulders:** **L1/L2** at the top-left, **R1/R2** at the top-right. L1/R1 also turn the camera as on the
@@ -175,24 +176,57 @@ no button stays stuck. The overlay is a non-interactive view above the Metal/SDL
 touches from SDL or the three-finger Disc Image gesture. The app is landscape-only, `UIRequiresFullScreen`, hides the
 status bar and defers the home-indicator edge swipe; the first swipe only reveals the indicator.
 
+**Rotary touch stick (`layout=rotary`, issue #32):** one fixed-centre control replaces the d-pad/analog on the
+movement side while the face buttons and L1/L2/R1/R2 shoulders stay where they are. Its **radial offset** from the
+centre maps to the same 8-way arrows (with the normal `deadzone`), and twisting the finger **around the centre** turns
+the camera: clockwise -> R1, counter-clockwise -> L1. Angular motion is unwrapped continuously across the
++/-180 degree seam; twist inside the **activation radius** (`rotary_activation`) is ignored so touching near the
+centre cannot spin the camera. Twisting accumulates after a small per-update angular deadzone (`rotary_deadzone`) and
+engages after `rotary_threshold` scaled degrees, then holds the camera direction until the finger reverses by
+`rotary_hysteresis`, moves inside the activation radius, or lifts (so the camera bit cannot stay stuck). `rotary_gain`
+scales angular sensitivity (100 % = 1:1), and `rotary_invert=1` swaps the clockwise/counter-clockwise directions.
+`rotary_camera=hold` (default) continuously holds the engaged L1/R1 bit; `rotary_camera=pulse` emits L1/R1 at the
+configured `rotary_pulse_period` (video frames) and `rotary_pulse_duty` (percent on-time) for a slower, analog-like
+camera turn; `rotary_camera=off` keeps only the radial arrows. Arrows, camera L1/R1 and any simultaneous face/shoulder
+fingers are ORed into one mask; the top L1/R1 buttons remain as a fallback and a new arrow/camera engagement gives the
+usual light haptic tap. Because one thumb provides both the radial direction and the angular twist, sweeping between
+two radial directions also counts as twist while outside the activation radius - tune the threshold/hysteresis/gain,
+use `rotary_camera=off`, or use the default d-pad/analog layouts/camera drag if that is unwanted. The overlay draws
+the outer ring, 16 rotation ticks, the lit radial arrows, a knob for the thumb offset and a warm (R1) or cool (L1)
+turning arc while the camera direction is engaged; `rotary_dir`/`rotary_turn` are also in the pure-C snapshot for
+a future settings preview.
+
 **Optional touch camera drag:** with `camera_drag=1` in `[touch]`, a horizontal drag that starts on empty screen area
 outside the controls turns the camera left (L1) or right (R1) past a small threshold; vertical movement is ignored and
 returning to the start releases it. It is off by default so stray touches cannot turn the camera; the L1/R1 buttons
-always work.
+always work. There is no separate right-side camera stick; `camera_drag`, the L1/R1 buttons and the rotary stick cover
+camera turning.
 
 **Touch settings** live in the `[touch]` section of `config.ini` (`Documents/Mega Man Legends PC/config.ini`, visible
-in Files; edit while the game is closed, then relaunch). Invalid values warn on stderr and use the default:
+in Files; edit while the game is closed, then relaunch). Invalid values warn on stderr and use the default. The same
+validated settings are exposed through the pure-C `PcTouchConfig` API (`pc_touch_config_init`, `pc_touch_config_clamp`,
+`pc_touch_layout_name/parse`, `pc_touch_camera_mode_name/parse`, `pc_touch_config_set_option`) for the settings UI
+(issue #34):
 
 | `[touch]` key | Values and default |
 |---|---|
 | `enabled` | `1` (default) shows the overlay; `0` disables the touch controls completely (controller/keyboard still work). |
 | `opacity` | Integer 15–100 %, default 55. Overall overlay transparency. |
 | `scale` | Integer 50–150 %, default 100. Control size; layouts clamp to stay inside the safe area. |
-| `layout` | `dpad` (default) or `analog` for the left movement control. |
+| `layout` | `dpad` (default), `analog`, or `rotary` for the left movement control. |
 | `deadzone` | Integer 0–50, percent of the movement control radius, default 20. Larger ignores more movement near the centre. |
 | `lefty` | `0` (default) or `1`: swap the movement control and face-button sides; L/R shoulder groups stay on the left/right. |
 | `camera_drag` | `0` (default) or `1`: horizontal drag on empty area maps to L1/R1 camera turn. |
-| `haptic` | `1` (default) or `0`: light haptic tap when a touch button is newly pressed (physical device only). |
+| `haptic` | `1` (default) or `0`: light haptic tap when a touch button/direction/camera direction is newly engaged (physical device only). |
+| `rotary_gain` | Integer 25–400 %, default 100. Rotary angular sensitivity; 100 = 1:1, 200 doubles twist travel. |
+| `rotary_threshold` | Integer 5–180 scaled degrees, default 30. Twist needed to engage camera L1/R1. |
+| `rotary_hysteresis` | Integer 0–90 scaled degrees, default 8. Reverse twist needed to release/switch an engaged camera direction. |
+| `rotary_deadzone` | Integer 0–45 degrees, default 1. Per-update angular jitter ignored before accumulation. |
+| `rotary_activation` | Integer 0–100 % of the stick radius, default 35. Twist inside this radius is ignored and releases any latch. |
+| `rotary_invert` | `0` (default, clockwise -> R1) or `1` (clockwise -> L1). |
+| `rotary_camera` | `hold` (default; latched L1/R1), `pulse` (period/duty L1/R1), or `off` (radial arrows only). |
+| `rotary_pulse_period` | Integer 2–120 frames, default 8. Pulse mode period. |
+| `rotary_pulse_duty` | Integer 5–100 %, default 50. Pulse mode on-time within the period. |
 
 **Bluetooth controllers:** MFi, Xbox, DualSense/DualShock and other controllers supported by iOS's Game Controller
 framework work through SDL3's gamepad layer. Pair the controller in the iOS **Settings → Bluetooth** screen (or use
@@ -233,7 +267,7 @@ overrides for smoke tests and local checks (pass them through `SIMCTL_CHILD_*` w
 | `MML_IOS_FRAMES=N` | exit after N game passes |
 | `MML_IOS_ARGS` | extra player arguments (an explicit `--cue`/`--chd` also bypasses onboarding) |
 | `MML_IOS_PRESENTER`, `MML_IOS_GPU_RENDERER`, `MML_IOS_UPSCALER`, `MML_IOS_UPSCALE_QUALITY`, `MML_IOS_SCALE`, `MML_IOS_CARD1`, `MML_IOS_CARD1_SCRATCH` | as in `docs/building-ios.md`; `MML_IOS_SCALE` is the window `--scale`, while the R1 GPU scale is `--gpu-scale N` in `MML_IOS_ARGS` or `gpu_scale=` in `config.ini` (0/unset uses the device default 2 on iPhone, 3 on iPad) |
-| `MML_TOUCH_INJECT` | test hook: comma/semicolon-separated `FRAME:down|move|up|cancel:FINGER_ID[:X:Y]` events at video-pump frames in normalized window coordinates, fed through the real SDL finger -> touch-pad mapping (`FRAME` starts at 0). Logs `pc_game: touch inject: ... mask=0x...`; on desktop it also forces the touch path on, and in the Simulator it drives touch-only runs without UI automation |
+| `MML_TOUCH_INJECT` | test hook: comma/semicolon-separated `FRAME:down|move|up|cancel:FINGER_ID[:X:Y]` events at video-pump frames in normalized window coordinates, fed through the real SDL finger -> touch-pad mapping (`FRAME` starts at 0), including `layout=rotary` twist scripts and pulse frames. Logs `pc_game: touch inject: ... mask=0x...`; startup logs `pc_game: ios touch: rotary camera=... gain=... threshold=... hysteresis=... deadzone=... activation=... invert=... pulse_period=... pulse_duty=...`; on desktop it also forces the touch path on, and in the Simulator it drives touch-only runs without UI automation |
 
 `simctl` has no UI tap injection, so the Files picker itself is a manual step (tap **Import Disc Image…**, choose
 a file, confirm the game reaches the title). The import backend, config persistence, relaunch skip, replacement and

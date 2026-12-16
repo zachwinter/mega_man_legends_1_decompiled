@@ -88,11 +88,20 @@ int main(int argc, char **argv) {
             config.touch_enabled = 0;
             config.touch_opacity = 80;
             config.touch_scale = 125;
-            strcpy(config.touch_layout, "analog");
+            strcpy(config.touch_layout, "rotary");
             config.touch_deadzone = 35;
             config.touch_lefty = 1;
             config.touch_camera_drag = 1;
             config.touch_haptic = 0;
+            config.touch_rotary_gain = 150;
+            config.touch_rotary_threshold = 45;
+            config.touch_rotary_hysteresis = 12;
+            config.touch_rotary_deadzone = 3;
+            config.touch_rotary_activation = 40;
+            config.touch_rotary_invert = 1;
+            strcpy(config.touch_rotary_camera, "pulse");
+            config.touch_rotary_pulse_period = 10;
+            config.touch_rotary_pulse_duty = 30;
         }
         if (strcmp(argv[1], "fail") == 0) {
             const struct rlimit limit = {8, 8};
@@ -114,6 +123,13 @@ int main(int argc, char **argv) {
            config.touch_enabled, config.touch_opacity, config.touch_scale, config.touch_layout);
     printf("touch.deadzone=%d\ntouch.lefty=%d\ntouch.camera_drag=%d\ntouch.haptic=%d\n",
            config.touch_deadzone, config.touch_lefty, config.touch_camera_drag, config.touch_haptic);
+    printf("touch.rotary_gain=%d\ntouch.rotary_threshold=%d\ntouch.rotary_hysteresis=%d\ntouch.rotary_deadzone=%d\n",
+           config.touch_rotary_gain, config.touch_rotary_threshold, config.touch_rotary_hysteresis,
+           config.touch_rotary_deadzone);
+    printf("touch.rotary_activation=%d\ntouch.rotary_invert=%d\ntouch.rotary_camera=%s\n",
+           config.touch_rotary_activation, config.touch_rotary_invert, config.touch_rotary_camera);
+    printf("touch.rotary_pulse_period=%d\ntouch.rotary_pulse_duty=%d\n",
+           config.touch_rotary_pulse_period, config.touch_rotary_pulse_duty);
     for (i = 0; i < PC_USER_RECENT_MAX; i++) printf("recent%d=%s\n", i + 1, config.recent[i]);
     for (i = 0; i < PC_USER_BUTTONS; i++) {
         printf("key.%s=%s\npad.%s=%s\n", pc_user_button_name(i), config.keyboard[i], pc_user_button_name(i), config.gamepad[i]);
@@ -375,26 +391,44 @@ def test_settings_whitespace_relative_disc_and_all_buttons(parser, player_env):
 
 
 def test_touch_settings_defaults_parse_save_and_validation(parser, player_env):
-    """issue #29: [touch] keys parse, clamp via the same invalid-value rules and persist through save."""
+    """issues #29/#32: [touch] keys parse, clamp via the same invalid-value rules and persist through save."""
     got, warnings = parsed(parser, player_env)
     assert not warnings
     assert (got["touch.enabled"], got["touch.opacity"], got["touch.scale"]) == ("1", "55", "100")
     assert got["touch.layout"] == "dpad"
     assert (got["touch.deadzone"], got["touch.lefty"], got["touch.camera_drag"], got["touch.haptic"]) == ("20", "0", "0", "1")
+    assert (got["touch.rotary_gain"], got["touch.rotary_threshold"], got["touch.rotary_hysteresis"],
+            got["touch.rotary_deadzone"]) == ("100", "30", "8", "1")
+    assert (got["touch.rotary_activation"], got["touch.rotary_invert"], got["touch.rotary_camera"]) == ("35", "0", "hold")
+    assert (got["touch.rotary_pulse_period"], got["touch.rotary_pulse_duty"]) == ("8", "50")
 
-    settings(player_env, "[touch]\nenabled=0\nopacity=80\nscale=125\nlayout=analog\n"
-                        "deadzone=35\nlefty=1\ncamera_drag=1\nhaptic=0\n")
+    settings(player_env, "[touch]\nenabled=0\nopacity=80\nscale=125\nlayout=rotary\n"
+                        "deadzone=35\nlefty=1\ncamera_drag=1\nhaptic=0\n"
+                        "rotary_gain=150\nrotary_threshold=45\nrotary_hysteresis=12\nrotary_deadzone=3\n"
+                        "rotary_activation=40\nrotary_invert=1\nrotary_camera=pulse\n"
+                        "rotary_pulse_period=10\nrotary_pulse_duty=30\n")
     got, warnings = parsed(parser, player_env)
     assert not warnings
     assert (got["touch.enabled"], got["touch.opacity"], got["touch.scale"]) == ("0", "80", "125")
-    assert got["touch.layout"] == "analog"
+    assert got["touch.layout"] == "rotary"
     assert (got["touch.deadzone"], got["touch.lefty"], got["touch.camera_drag"], got["touch.haptic"]) == ("35", "1", "1", "0")
+    assert (got["touch.rotary_gain"], got["touch.rotary_threshold"], got["touch.rotary_hysteresis"],
+            got["touch.rotary_deadzone"]) == ("150", "45", "12", "3")
+    assert (got["touch.rotary_activation"], got["touch.rotary_invert"], got["touch.rotary_camera"]) == ("40", "1", "pulse")
+    assert (got["touch.rotary_pulse_period"], got["touch.rotary_pulse_duty"]) == ("10", "30")
 
-    settings(player_env, "[touch]\nopacity=0\nscale=999\nlayout=keyboard\ndeadzone=-1\nlefty=2\n")
+    settings(player_env, "[touch]\nopacity=0\nscale=999\nlayout=keyboard\ndeadzone=-1\nlefty=2\n"
+                        "rotary_gain=24\nrotary_threshold=181\nrotary_hysteresis=91\nrotary_deadzone=46\n"
+                        "rotary_activation=101\nrotary_invert=2\nrotary_camera=camera\n"
+                        "rotary_pulse_period=1\nrotary_pulse_duty=4\n")
     got, warnings = parsed(parser, player_env)
     assert (got["touch.opacity"], got["touch.scale"], got["touch.layout"], got["touch.deadzone"], got["touch.lefty"]) == (
         "55", "100", "dpad", "20", "0")
-    assert len(warnings.splitlines()) == 5
+    assert (got["touch.rotary_gain"], got["touch.rotary_threshold"], got["touch.rotary_hysteresis"],
+            got["touch.rotary_deadzone"]) == ("100", "30", "8", "1")
+    assert (got["touch.rotary_activation"], got["touch.rotary_invert"], got["touch.rotary_camera"]) == ("35", "0", "hold")
+    assert (got["touch.rotary_pulse_period"], got["touch.rotary_pulse_duty"]) == ("8", "50")
+    assert len(warnings.splitlines()) == 14
     assert all("invalid" in line for line in warnings.splitlines())
 
     settings(player_env, "")
@@ -402,11 +436,16 @@ def test_touch_settings_defaults_parse_save_and_validation(parser, player_env):
     assert p.returncode == 0, p.stderr
     got, warnings = parsed(parser, player_env)
     assert not warnings
-    assert (got["touch.enabled"], got["touch.opacity"], got["touch.scale"], got["touch.layout"]) == ("0", "80", "125", "analog")
+    assert (got["touch.enabled"], got["touch.opacity"], got["touch.scale"], got["touch.layout"]) == ("0", "80", "125", "rotary")
     assert (got["touch.deadzone"], got["touch.lefty"], got["touch.camera_drag"], got["touch.haptic"]) == ("35", "1", "1", "0")
+    assert (got["touch.rotary_gain"], got["touch.rotary_threshold"], got["touch.rotary_hysteresis"],
+            got["touch.rotary_deadzone"]) == ("150", "45", "12", "3")
+    assert (got["touch.rotary_activation"], got["touch.rotary_invert"], got["touch.rotary_camera"]) == ("40", "1", "pulse")
+    assert (got["touch.rotary_pulse_period"], got["touch.rotary_pulse_duty"]) == ("10", "30")
     path = Path(player_env["XDG_CONFIG_HOME"]) / "mml-pc/config.ini"
     saved = path.read_text()
-    assert "enabled=0" in saved and "layout=analog" in saved and "camera_drag=1" in saved
+    assert "enabled=0" in saved and "layout=rotary" in saved and "camera_drag=1" in saved
+    assert "rotary_camera=pulse" in saved and "rotary_threshold=45" in saved and "rotary_invert=1" in saved
 
 
 @pytest.mark.parametrize("key,value,field,default", [
@@ -632,7 +671,7 @@ int main(void) {
     flags = run(["pkg-config", "--static", "--libs", "sdl3"], env=env)
     assert flags.returncode == 0, flags.stderr
     program = tmp_path / "sdl_probe"
-    c_sources = [source, "src/pc/sdl/video.c", "src/pc/sdl/pad_sdl.c", "src/pc/runtime/touch_pad.c", "src/pc/sdl/app_identity.c",
+    c_sources = [source, "src/pc/sdl/video.c", "src/pc/sdl/pad_sdl.c", "src/pc/runtime/touch_pad.c", "src/pc/runtime/pc_log.c", "src/pc/sdl/app_identity.c",
                  "src/pc/gpu/presenter.c", "src/pc/gpu/temporal.c"]
     common = ["-std=gnu17", "-Wall", "-Wextra", "-Werror", "-DVERSION_PC", "-DNON_MATCHING", "-Iinclude",
               "-Isrc/pc/runtime", "-Isrc/pc/sdl", f"-I{install}/include"]

@@ -67,8 +67,10 @@ int pc_pad_sdl_touch_enabled(void);
 int pc_pad_sdl_touch_state(PcTouchConfig *config, PcTouchLayout *layout, PcTouchSnapshot *snapshot);
 /* 1 once after touch state or geometry changed since the last call (overlay redraw). */
 int pc_pad_sdl_touch_take_dirty(void);
-/* 1 when a new touch button bit was pressed since the last call (haptic feedback). */
+/* 1 when a new touch button/direction/camera direction engaged since the last call (haptic feedback). */
 int pc_pad_sdl_touch_take_press_edge(void);
+/* Advance the touch pad's deterministic frame clock one video pump (rotary pulse duty cadence). */
+void pc_pad_sdl_touch_tick(void);
 /* Test hook: a comma/semicolon-separated list of FRAME:down|move|up|cancel:ID[:X:Y] events in normalized
  * window coordinates, fired one pump per call to pc_pad_sdl_touch_script_tick. Returns 0 (empty or valid), -1 on a
  * malformed script. */

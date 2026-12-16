@@ -76,7 +76,7 @@ static bool SDLCALL video_lifecycle_watch(void *userdata, SDL_Event *event) {
 }
 #endif
 
-static PcTouchConfig video_touch_config(const PcUserConfig *config) {
+PcTouchConfig pc_video_touch_config_from_user(const PcUserConfig *config) {
     PcTouchConfig tc;
 
     pc_touch_config_init(&tc);
@@ -89,6 +89,15 @@ static PcTouchConfig video_touch_config(const PcUserConfig *config) {
         tc.opacity = config->touch_opacity;
         tc.scale = config->touch_scale;
         tc.deadzone = config->touch_deadzone;
+        tc.rotary_gain = config->touch_rotary_gain;
+        tc.rotary_threshold = config->touch_rotary_threshold;
+        tc.rotary_hysteresis = config->touch_rotary_hysteresis;
+        tc.rotary_deadzone = config->touch_rotary_deadzone;
+        tc.rotary_activation = config->touch_rotary_activation;
+        tc.rotary_invert = config->touch_rotary_invert;
+        tc.rotary_camera = pc_touch_camera_mode_parse(config->touch_rotary_camera);
+        tc.rotary_pulse_period = config->touch_rotary_pulse_period;
+        tc.rotary_pulse_duty = config->touch_rotary_pulse_duty;
     }
     pc_touch_config_clamp(&tc);
     return tc;
@@ -118,6 +127,7 @@ static void video_update_touch_viewport(PcVideo *v) {
 static void video_update_touch_input(PcVideo *v) {
     if (v == NULL) return;
     video_update_touch_viewport(v);
+    pc_pad_sdl_touch_tick();
     pc_pad_sdl_touch_script_tick();
 #ifdef PC_IOS
     if (pc_pad_sdl_touch_take_press_edge()) {
@@ -449,7 +459,7 @@ PcVideo *pc_video_open_player_with_options(int scale, int pace, const PcUserConf
         SDL_SetRenderVSync(v->renderer, 0);     /* paced by pc_video_present, not by the display */
     }
     {
-        PcTouchConfig tc = video_touch_config(config);
+        PcTouchConfig tc = pc_video_touch_config_from_user(config);
 #ifndef PC_IOS
         /* Desktop input stays keyboard/gamepad only unless a test hook explicitly injects touches. */
         if (getenv("MML_TOUCH_INJECT") == NULL && getenv("MML_TOUCH_FORCE") == NULL) {
@@ -491,6 +501,10 @@ PcVideo *pc_video_open_player_with_options(int scale, int pace, const PcUserConf
                 tc.camera_drag, tc.haptic, (int)tl.view_w, (int)tl.view_h,
                 tl.safe_x0 * tl.view_w, tl.safe_y0 * tl.view_h,
                 tl.safe_x1 * tl.view_w, tl.safe_y1 * tl.view_h);
+        fprintf(stderr, "pc_game: ios touch: rotary camera=%s gain=%d threshold=%d hysteresis=%d deadzone=%d activation=%d invert=%d pulse_period=%d pulse_duty=%d\n",
+                pc_touch_camera_mode_name(tc.rotary_camera), tc.rotary_gain, tc.rotary_threshold,
+                tc.rotary_hysteresis, tc.rotary_deadzone, tc.rotary_activation, tc.rotary_invert,
+                tc.rotary_pulse_period, tc.rotary_pulse_duty);
     }
     if (!v->lifecycle_watch) {
         if (SDL_AddEventWatch(video_lifecycle_watch, v)) {

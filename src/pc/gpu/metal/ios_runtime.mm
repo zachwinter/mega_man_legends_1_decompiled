@@ -24,6 +24,7 @@ extern "C" {
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -1368,7 +1369,8 @@ static UIBezierPath *pc_touch_triangle_path(CGFloat cx, CGFloat cy, CGFloat size
             continue;
         }
         active = (snap.active_targets & PC_TOUCH_TARGET_BIT(target)) != 0;
-        if (target == PC_TOUCH_TARGET_DPAD || target == PC_TOUCH_TARGET_ANALOG) {
+        if (target == PC_TOUCH_TARGET_DPAD || target == PC_TOUCH_TARGET_ANALOG ||
+            target == PC_TOUCH_TARGET_ROTARY) {
             UIBezierPath *base = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - radius, cy - radius, radius * 2.0, radius * 2.0)];
 
             [[UIColor colorWithWhite:1.0 alpha:active ? 0.18 : 0.10] setFill];
@@ -1376,7 +1378,90 @@ static UIBezierPath *pc_touch_triangle_path(CGFloat cx, CGFloat cy, CGFloat size
             [[UIColor colorWithWhite:1.0 alpha:active ? 0.85 : 0.45] setStroke];
             base.lineWidth = 1.5;
             [base stroke];
-            if (target == PC_TOUCH_TARGET_ANALOG) {
+            if (target == PC_TOUCH_TARGET_ROTARY) {
+                static const int dirs[4] = {0, 1, 2, 3};
+                static const unsigned bits[4] = {PC_PAD_UP, PC_PAD_DOWN, PC_PAD_LEFT, PC_PAD_RIGHT};
+                const CGFloat kPi = 3.14159265358979323846;
+
+                /* Outer ring with rotation ticks; the sector under the thumb is highlighted. */
+                for (int tick = 0; tick < 16; tick++) {
+                    CGFloat a = (CGFloat)tick * (2.0 * kPi / 16.0);
+                    CGFloat c = cosf((float)a), sn = sinf((float)a);
+                    CGFloat ix = cx + c * radius * 0.84;
+                    CGFloat iy = cy + sn * radius * 0.84;
+                    CGFloat ox = cx + c * radius * 0.98;
+                    CGFloat oy = cy + sn * radius * 0.98;
+                    float diff = fabsf(atan2f(sinf((float)(a - (CGFloat)snap.rotary_angle)),
+                                              cosf((float)(a - (CGFloat)snap.rotary_angle))));
+                    BOOL near = active && snap.rotary_radius >= 0.05f && diff < (float)(kPi / 8.0);
+                    UIBezierPath *line = [UIBezierPath bezierPath];
+
+                    [line moveToPoint:CGPointMake(ix, iy)];
+                    [line addLineToPoint:CGPointMake(ox, oy)];
+                    line.lineWidth = near ? 2.4 : 1.2;
+                    [[UIColor colorWithWhite:1.0 alpha:near ? 0.95 : (active ? 0.48 : 0.26)] setStroke];
+                    [line stroke];
+                }
+                /* Radial arrows (8-way diagonal shows both adjacent arrows). */
+                for (int d = 0; d < 4; d++) {
+                    CGFloat ax = cx + (dirs[d] == 2 ? -radius * 0.48 : dirs[d] == 3 ? radius * 0.48 : 0.0);
+                    CGFloat ay = cy + (dirs[d] == 0 ? -radius * 0.48 : dirs[d] == 1 ? radius * 0.48 : 0.0);
+                    BOOL on = (snap.mask & bits[d]) != 0;
+                    UIBezierPath *arrow = pc_touch_triangle_path(ax, ay, radius * 0.17, dirs[d]);
+
+                    [[UIColor colorWithWhite:1.0 alpha:on ? 0.98 : 0.36] setFill];
+                    [arrow fill];
+                }
+                /* Engaged camera turn: a thick arc with an arrowhead around the ring (warm = R1/clockwise,
+                 * cool = L1/counter-clockwise), bright while the held/pulsed bit is down. */
+                if (snap.rotary_dir != 0) {
+                    BOOL r1 = snap.rotary_dir > 0;
+                    BOOL pressed = (snap.mask & (r1 ? PC_PAD_R1 : PC_PAD_L1)) != 0;
+                    CGFloat a0 = r1 ? -kPi * 0.82 : -kPi * 0.18;
+                    CGFloat a1 = r1 ? -kPi * 0.18 : -kPi * 0.82;
+                    CGFloat ar = radius * 0.72;
+                    UIBezierPath *arc = [UIBezierPath bezierPathWithArcCenter:CGPointMake(cx, cy)
+                                                                       radius:ar
+                                                                   startAngle:a0
+                                                                     endAngle:a1
+                                                                    clockwise:!r1];
+                    CGFloat end = a1;
+                    CGFloat sign = r1 ? 1.0 : -1.0;
+                    CGFloat tx = cx + cosf((float)end) * ar;
+                    CGFloat ty = cy + sinf((float)end) * ar;
+                    CGFloat vx = -sinf((float)end) * sign;
+                    CGFloat vy = cosf((float)end) * sign;
+                    CGFloat nx = -vy, ny = vx;
+                    UIBezierPath *head = [UIBezierPath bezierPath];
+                    UIColor *cam = r1 ? [UIColor colorWithRed:1.0 green:0.62 blue:0.18 alpha:1.0]
+                                      : [UIColor colorWithRed:0.20 green:0.78 blue:1.0 alpha:1.0];
+
+                    [[cam colorWithAlphaComponent:pressed ? 0.95 : 0.55] setStroke];
+                    arc.lineWidth = radius * (pressed ? 0.10 : 0.07);
+                    arc.lineCapStyle = kCGLineCapRound;
+                    [arc stroke];
+                    [head moveToPoint:CGPointMake(tx + vx * radius * 0.15, ty + vy * radius * 0.15)];
+                    [head addLineToPoint:CGPointMake(tx - vx * radius * 0.08 + nx * radius * 0.11,
+                                                     ty - vy * radius * 0.08 + ny * radius * 0.11)];
+                    [head addLineToPoint:CGPointMake(tx - vx * radius * 0.08 - nx * radius * 0.11,
+                                                     ty - vy * radius * 0.08 - ny * radius * 0.11)];
+                    [head closePath];
+                    [[cam colorWithAlphaComponent:pressed ? 0.95 : 0.55] setFill];
+                    [head fill];
+                }
+                {
+                    CGFloat kx = cx + (CGFloat)snap.stick_x * radius * 0.36;
+                    CGFloat ky = cy + (CGFloat)snap.stick_y * radius * 0.36;
+                    UIBezierPath *knob = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(kx - radius * 0.34, ky - radius * 0.34,
+                                                                                         radius * 0.68, radius * 0.68)];
+
+                    [[UIColor colorWithWhite:1.0 alpha:active ? 0.58 : 0.28] setFill];
+                    [knob fill];
+                    [[UIColor colorWithWhite:1.0 alpha:0.78] setStroke];
+                    knob.lineWidth = 1.5;
+                    [knob stroke];
+                }
+            } else if (target == PC_TOUCH_TARGET_ANALOG) {
                 CGFloat kx = cx + (CGFloat)snap.stick_x * radius * 0.38;
                 CGFloat ky = cy + (CGFloat)snap.stick_y * radius * 0.38;
                 UIBezierPath *knob = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(kx - radius * 0.36, ky - radius * 0.36,

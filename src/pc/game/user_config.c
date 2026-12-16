@@ -33,7 +33,7 @@ static const char *const section_comments[SECTION_COUNT] = {
     "On-screen touch controls (iOS)", "Speaker output", "Memory cards", "Launcher settings and recent discs"
 };
 
-typedef enum { NUMBER, FULLSCREEN, DISC, BINDING, FILTER, FIT, RENDERER, PRESENTER, GPU_RENDERER, UPSCALER, UPSCALE_QUALITY, FLICKER, LAYOUT, PATH } ValueKind;
+typedef enum { NUMBER, FULLSCREEN, DISC, BINDING, FILTER, FIT, RENDERER, PRESENTER, GPU_RENDERER, UPSCALER, UPSCALE_QUALITY, FLICKER, LAYOUT, ROTARY_CAMERA, PATH } ValueKind;
 
 typedef struct {
     Section section;
@@ -71,6 +71,15 @@ static const Field fields[] = {
     NAMED(TOUCH, "lefty", touch_lefty, NUMBER, 0, 1, 0),
     NAMED(TOUCH, "camera_drag", touch_camera_drag, NUMBER, 0, 1, 0),
     NAMED(TOUCH, "haptic", touch_haptic, NUMBER, 0, 1, 1),
+    NAMED(TOUCH, "rotary_gain", touch_rotary_gain, NUMBER, 25, 400, 100),
+    NAMED(TOUCH, "rotary_threshold", touch_rotary_threshold, NUMBER, 5, 180, 30),
+    NAMED(TOUCH, "rotary_hysteresis", touch_rotary_hysteresis, NUMBER, 0, 90, 8),
+    NAMED(TOUCH, "rotary_deadzone", touch_rotary_deadzone, NUMBER, 0, 45, 1),
+    NAMED(TOUCH, "rotary_activation", touch_rotary_activation, NUMBER, 0, 100, 35),
+    NAMED(TOUCH, "rotary_invert", touch_rotary_invert, NUMBER, 0, 1, 0),
+    NAMED(TOUCH, "rotary_camera", touch_rotary_camera, ROTARY_CAMERA, 0, 0, 0),
+    NAMED(TOUCH, "rotary_pulse_period", touch_rotary_pulse_period, NUMBER, 2, 120, 8),
+    NAMED(TOUCH, "rotary_pulse_duty", touch_rotary_pulse_duty, NUMBER, 5, 100, 50),
     INTEGER(AUDIO, volume, 0, 100, 100),
     INTEGER(AUDIO, mute, 0, 1, 0),
     FIELD(CARDS, card1, PATH),
@@ -92,7 +101,8 @@ static const char *const gpu_renderers[] = {"soft", "metal", "auto"};
 static const char *const upscalers[] = {"off", "fsr1", "metalfx-spatial", "metalfx-temporal"};
 static const char *const upscale_qualities[] = {"native", "quality", "balanced", "performance", "ultra-performance"};
 static const char *const flicker_modes[] = {"off", "on", "f1", "f2"};
-static const char *const touch_layouts[] = {"dpad", "analog"};
+static const char *const touch_layouts[] = {"dpad", "analog", "rotary"};
+static const char *const touch_camera_modes[] = {"off", "hold", "pulse"};
 
 const char *pc_user_button_name(int index) {
     return index >= 0 && index < PC_USER_BUTTONS ? buttons[index] : "";
@@ -117,6 +127,15 @@ void pc_user_config_init(PcUserConfig *config) {
     config->touch_lefty = 0;
     config->touch_camera_drag = 0;
     config->touch_haptic = 1;
+    config->touch_rotary_gain = 100;
+    config->touch_rotary_threshold = 30;
+    config->touch_rotary_hysteresis = 8;
+    config->touch_rotary_deadzone = 1;
+    config->touch_rotary_activation = 35;
+    config->touch_rotary_invert = 0;
+    strcpy(config->touch_rotary_camera, "hold");
+    config->touch_rotary_pulse_period = 8;
+    config->touch_rotary_pulse_duty = 50;
 }
 
 static Field field_at(int index) {
@@ -250,6 +269,10 @@ static int apply_value(PcUserConfig *config, Field field, const char *path, cons
         case LAYOUT:
             i = choice(value, touch_layouts, sizeof(touch_layouts) / sizeof(*touch_layouts));
             strcpy(out, i < 0 ? "dpad" : value);
+            return i >= 0;
+        case ROTARY_CAMERA:
+            i = choice(value, touch_camera_modes, sizeof(touch_camera_modes) / sizeof(*touch_camera_modes));
+            strcpy(out, i < 0 ? "hold" : value);
             return i >= 0;
         case DISC:
             return parse_path(path, value, out, quoted_disc, quoted_disc && *value == '"');
@@ -387,7 +410,10 @@ static const char config_template[] =
     "scale=2\nfullscreen=false\n# audio_latency=67\n\n"
     "[keyboard]\n# cross=Z\n\n[gamepad]\n# cross=south\n\n"
     "[display]\n# monitor=0\n# filter=nearest\n# fit=4:3\n# renderer=auto\n# presenter=auto\n# gpu_renderer=soft\n# gpu_scale=0\n# upscaler=off\n# upscale_quality=quality\n# fix_flicker=off\n\n"
-    "[touch]\n# enabled=1\n# opacity=55\n# scale=100\n# layout=dpad\n# deadzone=20\n# lefty=0\n# camera_drag=0\n# haptic=1\n\n"
+    "[touch]\n# enabled=1\n# opacity=55\n# scale=100\n# layout=dpad\n# deadzone=20\n# lefty=0\n# camera_drag=0\n# haptic=1\n"
+    "# rotary_gain=100\n# rotary_threshold=30\n# rotary_hysteresis=8\n# rotary_deadzone=1\n"
+    "# rotary_activation=35\n# rotary_invert=0\n# rotary_camera=hold\n"
+    "# rotary_pulse_period=8\n# rotary_pulse_duty=50\n\n"
     "[audio]\n# volume=100\n# mute=0\n\n"
     "[cards]\n# card1=\n# card2=0\n# card2_path=\n\n"
     "[launcher]\n# skip=0\n# recent1=\n# recent2=\n# recent3=\n# recent4=\n"
@@ -514,6 +540,7 @@ static int value_text(const PcUserConfig *config, Field field, char out[INI_LINE
             capacity = PC_USER_FLICKER_MAX;
             break;
         case LAYOUT:
+        case ROTARY_CAMERA:
             capacity = PC_USER_TOUCH_LAYOUT_MAX;
             break;
         case BINDING:
@@ -531,6 +558,7 @@ static int value_text(const PcUserConfig *config, Field field, char out[INI_LINE
     if (field.kind == UPSCALE_QUALITY && choice(value, upscale_qualities, sizeof(upscale_qualities) / sizeof(*upscale_qualities)) < 0) return -1;
     if (field.kind == FLICKER && choice(value, flicker_modes, sizeof(flicker_modes) / sizeof(*flicker_modes)) < 0) return -1;
     if (field.kind == LAYOUT && choice(value, touch_layouts, sizeof(touch_layouts) / sizeof(*touch_layouts)) < 0) return -1;
+    if (field.kind == ROTARY_CAMERA && choice(value, touch_camera_modes, sizeof(touch_camera_modes) / sizeof(*touch_camera_modes)) < 0) return -1;
     if (field.kind == BINDING && path_needs_quotes(value)) return -1;
     strcpy(out, field.kind == BINDING && !*value ? "default" : value);
     return 0;

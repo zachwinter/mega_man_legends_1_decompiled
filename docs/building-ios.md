@@ -45,14 +45,18 @@ imported or configured.
   includes `default_gpu_scale`/`scale_reason`.
 - **Touch controls and Bluetooth controllers (issue #29):** the on-screen overlay is a native non-interactive UIKit
   view (`src/pc/gpu/metal/ios_runtime.mm`) above the SDL/Metal view, drawing the pure-C layout of
-  `src/pc/runtime/touch_pad.{c,h}` (d-pad or left analog, Triangle/Square/Circle/Cross, L1/L2/R1/R2, Select/Start,
-  optional horizontal camera drag mapped to L1/R1, safe-area/notch/Dynamic Island insets, 8-way diagonals, deadzone,
-  multitouch finger capture, opacity/scale/lefty/haptic). SDL finger events in `src/pc/sdl/pad_sdl.c` feed the same
+  `src/pc/runtime/touch_pad.{c,h}` (d-pad, left analog or rotary stick, Triangle/Square/Circle/Cross,
+  L1/L2/R1/R2, Select/Start, optional horizontal camera drag mapped to L1/R1, safe-area/notch/Dynamic Island insets,
+  8-way diagonals, deadzone, multitouch finger capture, opacity/scale/lefty/haptic). SDL finger events in `src/pc/sdl/pad_sdl.c` feed the same
   layout and OR the touch mask with keyboard/gamepad (controller and touch coexist; Bluetooth MFi/Xbox/DualSense come
   through SDL3's iOS GCController backend with hotplug/removal logs; focus loss and lifecycle pause/resume release
   all held keys/touches and re-enumerate controllers, avoiding stuck inputs). `[touch]` config keys (`enabled`,
-  `opacity`, `scale`, `layout`, `deadzone`, `lefty`, `camera_drag`, `haptic`) are loaded in `src/pc/game/user_config.c`
-  and persisted in `config.ini`; `MML_TOUCH_INJECT` is the scripted touch test hook through the real SDL finger ->
+  `opacity`, `scale`, `layout`, `deadzone`, `lefty`, `camera_drag`, `haptic`, plus issue #32's `rotary_*` camera
+  tunables) are loaded in `src/pc/game/user_config.c` and persisted in `config.ini`; issue #32 adds the rotary layout
+  (radial 8-way arrows + unwrapped angular twist -> L1/R1 with activation/deadzone/threshold/hysteresis/gain/invert
+  and hold or pulse camera output, overlay ring/ticks/knob/turn arc, deterministic frame tick and engage haptics);
+  startup logs the `pc_game: ios touch: rotary ...` settings line. `MML_TOUCH_INJECT` is the scripted touch test hook
+  through the real SDL finger ->
   pad mask path, and `UIImpactFeedbackGenerator` supplies optional light button haptics. Desktop input is unchanged
   (touch stays off on desktop unless the test hook forces it).
 - `tools/pc/ios_app.py` writes the flat iOS app bundle (`Info.plist`, `PkgInfo`, `pc_game`, the three

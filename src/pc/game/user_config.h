@@ -48,11 +48,20 @@ typedef struct {
     int touch_enabled;                        /* iOS on-screen controls (issue #29), default 1 */
     int touch_opacity;                        /* percent 15..100, default 55 */
     int touch_scale;                          /* percent 50..150, default 100 */
-    char touch_layout[PC_USER_TOUCH_LAYOUT_MAX]; /* dpad (default) or analog */
+    char touch_layout[PC_USER_TOUCH_LAYOUT_MAX]; /* dpad (default), analog or rotary */
     int touch_deadzone;                       /* percent 0..50, default 20 */
     int touch_lefty;                          /* 0 (default) or 1: swap movement and face sides */
     int touch_camera_drag;                    /* 0 (default) or 1: horizontal drag on empty area turns camera */
     int touch_haptic;                         /* 0 or 1 (default): light haptic on touch button press */
+    int touch_rotary_gain;                    /* rotary sensitivity percent 25..400, default 100 */
+    int touch_rotary_threshold;               /* rotary engage threshold degrees 5..180, default 30 */
+    int touch_rotary_hysteresis;              /* rotary release/reverse hysteresis degrees 0..90, default 8 */
+    int touch_rotary_deadzone;                /* rotary per-update jitter deadband degrees 0..45, default 1 */
+    int touch_rotary_activation;              /* rotary activation radius percent 0..100, default 35 */
+    int touch_rotary_invert;                  /* 0 (default): clockwise -> R1; 1: clockwise -> L1 */
+    char touch_rotary_camera[PC_USER_TOUCH_LAYOUT_MAX]; /* off, hold (default) or pulse */
+    int touch_rotary_pulse_period;            /* pulse period in frames 2..120, default 8 */
+    int touch_rotary_pulse_duty;              /* pulse on-time percent 5..100, default 50 */
     int volume, mute;
     char card1[PC_USER_PATH_MAX];
     int card2;

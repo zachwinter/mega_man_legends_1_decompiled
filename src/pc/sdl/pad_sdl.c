@@ -169,9 +169,17 @@ int pc_pad_sdl_touch_take_dirty(void) {
 }
 
 int pc_pad_sdl_touch_take_press_edge(void) {
-    uint16_t edges = pc_touch_pad_take_press_edges(&touch);
+    uint16_t edges = pc_touch_pad_take_haptic_edges(&touch);
 
     return touch.layout_valid && touch.layout.config.haptic && edges != 0;
+}
+
+void pc_pad_sdl_touch_tick(void) {
+    uint16_t before = touch.mask;
+
+    if (!touch.layout_valid || !touch.layout.config.enabled) return;
+    pc_touch_pad_tick(&touch);
+    if (touch.mask != before) touch_dirty = 1;
 }
 
 static void touch_finger_event(int type, uint64_t id, float x, float y) {

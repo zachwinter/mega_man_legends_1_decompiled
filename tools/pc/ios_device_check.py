@@ -128,6 +128,9 @@ FRAMES_RE = re.compile(r"pc_game: frames (\d+) reached")
 TOUCH_RE = re.compile(
     r"pc_game: ios touch: enabled=(\d+) layout=(\w+) scale=(\d+) opacity=(\d+) deadzone=(\d+) lefty=(\d+) "
     r"camera_drag=(\d+) haptic=(\d+) window=(\d+)x(\d+) safe=([\d.]+),([\d.]+),([\d.]+),([\d.]+)")
+TOUCH_ROTARY_RE = re.compile(
+    r"pc_game: ios touch: rotary camera=(\w+) gain=(\d+) threshold=(\d+) hysteresis=(\d+) deadzone=(\d+) "
+    r"activation=(\d+) invert=(\d+) pulse_period=(\d+) pulse_duty=(\d+)")
 TOUCH_INJECT_RE = re.compile(r"pc_game: touch inject: frame=(\d+) (\w+) id=(\d+) x=([\d.]+) y=([\d.]+) mask=0x([0-9a-fA-F]+)")
 AUDIO_WAV_RE = re.compile(r"pc_game: --audio-wav: (\d+) frames|pc_game: audio:")
 LIFECYCLE_RE = re.compile(r"pc_game: ios lifecycle: (\w+)")
@@ -170,6 +173,13 @@ def parse_startup_report(log):
             "camera_drag": int(m.group(7)), "haptic": int(m.group(8)), "window": [int(m.group(9)), int(m.group(10))],
             "safe": [float(m.group(i)) for i in range(11, 15)],
         }
+        mr = TOUCH_ROTARY_RE.search(log)
+        if mr:
+            out["touch"]["rotary"] = {
+                "camera": mr.group(1), "gain": int(mr.group(2)), "threshold": int(mr.group(3)),
+                "hysteresis": int(mr.group(4)), "deadzone": int(mr.group(5)), "activation": int(mr.group(6)),
+                "invert": int(mr.group(7)), "pulse_period": int(mr.group(8)), "pulse_duty": int(mr.group(9)),
+            }
     for m in TOUCH_INJECT_RE.finditer(log):
         out["touch_injects"].append({"frame": int(m.group(1)), "phase": m.group(2), "id": int(m.group(3)),
                                      "x": float(m.group(4)), "y": float(m.group(5)), "mask": int(m.group(6), 16)})
@@ -231,7 +241,7 @@ def touch_layout(width, height, insets, scale=100, lefty=False, layout="dpad"):
 
     mx = (x0 + margin + r) if movement_left else (x1 - margin - r)
     my = y1 - margin - r
-    set_region("analog" if layout == "analog" else "dpad", mx, my, r)
+    set_region("rotary" if layout == "rotary" else "analog" if layout == "analog" else "dpad", mx, my, r)
     fx = (x1 - margin - extent) if movement_left else (x0 + margin + extent)
     fy = y1 - margin - extent
     set_region("triangle", fx, fy - spacing, face_r)

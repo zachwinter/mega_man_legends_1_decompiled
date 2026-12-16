@@ -18,6 +18,7 @@ pc_game: ios disc: configured image valid: /x/Documents/Mega Man Legends PC/impo
 pc_game: ios args: pc_game --play --presenter metal --gpu-renderer metal --frames 300 --trace-state
 pc_game: ios audio: AVAudioSession category=AVAudioSessionCategoryPlayback mode=AVAudioSessionModeDefault (playback; interruption/route observers installed)
 pc_game: ios touch: enabled=1 layout=dpad scale=100 opacity=55 deadzone=20 lefty=0 camera_drag=0 haptic=1 window=874x402 safe=62,0,812,382
+pc_game: ios touch: rotary camera=hold gain=100 threshold=30 hysteresis=8 deadzone=1 activation=35 invert=0 pulse_period=8 pulse_duty=50
 pc_game: ios touch: overlay installed
 pc_game: ios input: 1 gamepad(s) at startup
 pc_game: video=uikit presenter=metal device=Apple iOS simulator GPU family=common arch=arm64 gpu=apple metal_fx_spatial=0 metal_fx_temporal=0 metal_fx_temporal_reactive=0 max_gpu_scale=3 default_gpu_scale=2 scale_reason=iOS Simulator conservative cap
@@ -72,6 +73,7 @@ def test_parse_startup_and_scenario_evaluation_for_simulator_and_device():
     assert "framebuffer fetch" in sim["gpu_fallback"]
     assert sim["title"] and sim["frames_reached"] == 300 and sim["audio"]
     assert sim["touch"]["window"] == [874, 402] and sim["touch"]["safe"] == [62.0, 0.0, 812.0, 382.0]
+    assert sim["touch"]["rotary"]["camera"] == "hold" and sim["touch"]["rotary"]["threshold"] == 30
     checks = check.evaluate_log("title", SIM_LOG, "simulator")
     assert all(c["ok"] for c in checks), checks
     assert any(c["name"] == "R1 Simulator fallback reason" for c in checks)
@@ -115,6 +117,9 @@ def test_touch_layout_mirror_matches_documented_simulator_coordinates():
     dev_layout = check.layout_from_touch_log(check.parse_startup_report(DEVICE_LOG)["touch"])
     assert 0 < dev_layout["targets"]["start"]["cx"] < 1
     assert dev_layout["targets"]["cross"]["cy"] > dev_layout["targets"]["start"]["cy"]
+    rotary_touch = dict(touch, layout="rotary")
+    rotary_layout = check.layout_from_touch_log(rotary_touch)
+    assert "rotary" in rotary_layout["targets"] and "dpad" not in rotary_layout["targets"]
 
 
 def test_copy_disc_for_sim_copies_cue_named_bins_for_import(tmp_path):

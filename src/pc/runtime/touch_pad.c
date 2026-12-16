@@ -4,6 +4,8 @@
 
 #include "pad.h"
 
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 static float clampf(float v, float lo, float hi) {
@@ -27,6 +29,15 @@ void pc_touch_config_init(PcTouchConfig *config) {
     config->opacity = 55;
     config->scale = 100;
     config->deadzone = 20;
+    config->rotary_gain = 100;
+    config->rotary_threshold = 30;
+    config->rotary_hysteresis = 8;
+    config->rotary_deadzone = 1;
+    config->rotary_activation = 35;
+    config->rotary_invert = 0;
+    config->rotary_camera = PC_TOUCH_CAMERA_HOLD;
+    config->rotary_pulse_period = 8;
+    config->rotary_pulse_duty = 50;
 }
 
 void pc_touch_config_clamp(PcTouchConfig *config) {
@@ -37,7 +48,8 @@ void pc_touch_config_clamp(PcTouchConfig *config) {
     config->lefty = config->lefty != 0;
     config->camera_drag = config->camera_drag != 0;
     config->haptic = config->haptic != 0;
-    if (config->layout != PC_TOUCH_LAYOUT_DPAD && config->layout != PC_TOUCH_LAYOUT_ANALOG) {
+    if (config->layout != PC_TOUCH_LAYOUT_DPAD && config->layout != PC_TOUCH_LAYOUT_ANALOG &&
+        config->layout != PC_TOUCH_LAYOUT_ROTARY) {
         config->layout = PC_TOUCH_LAYOUT_DPAD;
     }
     if (config->opacity < PC_TOUCH_MIN_OPACITY) config->opacity = PC_TOUCH_MIN_OPACITY;
@@ -46,17 +58,120 @@ void pc_touch_config_clamp(PcTouchConfig *config) {
     if (config->scale > PC_TOUCH_MAX_SCALE) config->scale = PC_TOUCH_MAX_SCALE;
     if (config->deadzone < 0) config->deadzone = 0;
     if (config->deadzone > PC_TOUCH_MAX_DEADZONE) config->deadzone = PC_TOUCH_MAX_DEADZONE;
+    config->rotary_invert = config->rotary_invert != 0;
+    if (config->rotary_gain < PC_TOUCH_MIN_ROTARY_GAIN) config->rotary_gain = PC_TOUCH_MIN_ROTARY_GAIN;
+    if (config->rotary_gain > PC_TOUCH_MAX_ROTARY_GAIN) config->rotary_gain = PC_TOUCH_MAX_ROTARY_GAIN;
+    if (config->rotary_threshold < PC_TOUCH_MIN_ROTARY_THRESHOLD) config->rotary_threshold = PC_TOUCH_MIN_ROTARY_THRESHOLD;
+    if (config->rotary_threshold > PC_TOUCH_MAX_ROTARY_THRESHOLD) config->rotary_threshold = PC_TOUCH_MAX_ROTARY_THRESHOLD;
+    if (config->rotary_hysteresis < 0) config->rotary_hysteresis = 0;
+    if (config->rotary_hysteresis > PC_TOUCH_MAX_ROTARY_HYSTERESIS) config->rotary_hysteresis = PC_TOUCH_MAX_ROTARY_HYSTERESIS;
+    if (config->rotary_deadzone < 0) config->rotary_deadzone = 0;
+    if (config->rotary_deadzone > PC_TOUCH_MAX_ROTARY_DEADZONE) config->rotary_deadzone = PC_TOUCH_MAX_ROTARY_DEADZONE;
+    if (config->rotary_activation < 0) config->rotary_activation = 0;
+    if (config->rotary_activation > PC_TOUCH_MAX_ROTARY_ACTIVATION) config->rotary_activation = PC_TOUCH_MAX_ROTARY_ACTIVATION;
+    if (config->rotary_camera != PC_TOUCH_CAMERA_OFF && config->rotary_camera != PC_TOUCH_CAMERA_HOLD &&
+        config->rotary_camera != PC_TOUCH_CAMERA_PULSE) {
+        config->rotary_camera = PC_TOUCH_CAMERA_HOLD;
+    }
+    if (config->rotary_pulse_period < PC_TOUCH_MIN_ROTARY_PULSE_PERIOD) config->rotary_pulse_period = PC_TOUCH_MIN_ROTARY_PULSE_PERIOD;
+    if (config->rotary_pulse_period > PC_TOUCH_MAX_ROTARY_PULSE_PERIOD) config->rotary_pulse_period = PC_TOUCH_MAX_ROTARY_PULSE_PERIOD;
+    if (config->rotary_pulse_duty < PC_TOUCH_MIN_ROTARY_PULSE_DUTY) config->rotary_pulse_duty = PC_TOUCH_MIN_ROTARY_PULSE_DUTY;
+    if (config->rotary_pulse_duty > PC_TOUCH_MAX_ROTARY_PULSE_DUTY) config->rotary_pulse_duty = PC_TOUCH_MAX_ROTARY_PULSE_DUTY;
 }
 
 const char *pc_touch_layout_name(int layout) {
-    return layout == PC_TOUCH_LAYOUT_ANALOG ? "analog" : "dpad";
+    if (layout == PC_TOUCH_LAYOUT_ANALOG) return "analog";
+    if (layout == PC_TOUCH_LAYOUT_ROTARY) return "rotary";
+    return "dpad";
 }
 
 int pc_touch_layout_parse(const char *text) {
     if (text != NULL && strcmp(text, "analog") == 0) {
         return PC_TOUCH_LAYOUT_ANALOG;
     }
+    if (text != NULL && strcmp(text, "rotary") == 0) {
+        return PC_TOUCH_LAYOUT_ROTARY;
+    }
     return PC_TOUCH_LAYOUT_DPAD;
+}
+
+const char *pc_touch_camera_mode_name(int mode) {
+    if (mode == PC_TOUCH_CAMERA_OFF) return "off";
+    if (mode == PC_TOUCH_CAMERA_PULSE) return "pulse";
+    return "hold";
+}
+
+int pc_touch_camera_mode_parse(const char *text) {
+    if (text != NULL && strcmp(text, "off") == 0) {
+        return PC_TOUCH_CAMERA_OFF;
+    }
+    if (text != NULL && strcmp(text, "pulse") == 0) {
+        return PC_TOUCH_CAMERA_PULSE;
+    }
+    return PC_TOUCH_CAMERA_HOLD;
+}
+
+static int option_int(const char *value, int low, int high, int *out) {
+    char *end;
+    long n;
+
+    if (value == NULL || *value == 0 || *value == '-' || *value == '+') {
+        return 0;
+    }
+    n = strtol(value, &end, 10);
+    if (*end != 0 || n < low || n > high) {
+        return 0;
+    }
+    *out = (int)n;
+    return 1;
+}
+
+int pc_touch_config_set_option(PcTouchConfig *config, const char *key, const char *value) {
+    int n;
+
+    if (config == NULL || key == NULL || value == NULL) {
+        return 0;
+    }
+    if (strcmp(key, "enabled") == 0) {
+        if (option_int(value, 0, 1, &n)) { config->enabled = n; pc_touch_config_clamp(config); return 1; }
+    } else if (strcmp(key, "opacity") == 0) {
+        if (option_int(value, PC_TOUCH_MIN_OPACITY, PC_TOUCH_MAX_OPACITY, &n)) { config->opacity = n; return 1; }
+    } else if (strcmp(key, "scale") == 0) {
+        if (option_int(value, PC_TOUCH_MIN_SCALE, PC_TOUCH_MAX_SCALE, &n)) { config->scale = n; return 1; }
+    } else if (strcmp(key, "layout") == 0) {
+        if (strcmp(value, "dpad") == 0) { config->layout = PC_TOUCH_LAYOUT_DPAD; return 1; }
+        if (strcmp(value, "analog") == 0) { config->layout = PC_TOUCH_LAYOUT_ANALOG; return 1; }
+        if (strcmp(value, "rotary") == 0) { config->layout = PC_TOUCH_LAYOUT_ROTARY; return 1; }
+    } else if (strcmp(key, "deadzone") == 0) {
+        if (option_int(value, 0, PC_TOUCH_MAX_DEADZONE, &n)) { config->deadzone = n; return 1; }
+    } else if (strcmp(key, "lefty") == 0) {
+        if (option_int(value, 0, 1, &n)) { config->lefty = n; return 1; }
+    } else if (strcmp(key, "camera_drag") == 0) {
+        if (option_int(value, 0, 1, &n)) { config->camera_drag = n; return 1; }
+    } else if (strcmp(key, "haptic") == 0) {
+        if (option_int(value, 0, 1, &n)) { config->haptic = n; return 1; }
+    } else if (strcmp(key, "rotary_gain") == 0) {
+        if (option_int(value, PC_TOUCH_MIN_ROTARY_GAIN, PC_TOUCH_MAX_ROTARY_GAIN, &n)) { config->rotary_gain = n; return 1; }
+    } else if (strcmp(key, "rotary_threshold") == 0) {
+        if (option_int(value, PC_TOUCH_MIN_ROTARY_THRESHOLD, PC_TOUCH_MAX_ROTARY_THRESHOLD, &n)) { config->rotary_threshold = n; return 1; }
+    } else if (strcmp(key, "rotary_hysteresis") == 0) {
+        if (option_int(value, 0, PC_TOUCH_MAX_ROTARY_HYSTERESIS, &n)) { config->rotary_hysteresis = n; return 1; }
+    } else if (strcmp(key, "rotary_deadzone") == 0) {
+        if (option_int(value, 0, PC_TOUCH_MAX_ROTARY_DEADZONE, &n)) { config->rotary_deadzone = n; return 1; }
+    } else if (strcmp(key, "rotary_activation") == 0) {
+        if (option_int(value, 0, PC_TOUCH_MAX_ROTARY_ACTIVATION, &n)) { config->rotary_activation = n; return 1; }
+    } else if (strcmp(key, "rotary_invert") == 0) {
+        if (option_int(value, 0, 1, &n)) { config->rotary_invert = n; return 1; }
+    } else if (strcmp(key, "rotary_camera") == 0) {
+        if (strcmp(value, "off") == 0) { config->rotary_camera = PC_TOUCH_CAMERA_OFF; return 1; }
+        if (strcmp(value, "hold") == 0) { config->rotary_camera = PC_TOUCH_CAMERA_HOLD; return 1; }
+        if (strcmp(value, "pulse") == 0) { config->rotary_camera = PC_TOUCH_CAMERA_PULSE; return 1; }
+    } else if (strcmp(key, "rotary_pulse_period") == 0) {
+        if (option_int(value, PC_TOUCH_MIN_ROTARY_PULSE_PERIOD, PC_TOUCH_MAX_ROTARY_PULSE_PERIOD, &n)) { config->rotary_pulse_period = n; return 1; }
+    } else if (strcmp(key, "rotary_pulse_duty") == 0) {
+        if (option_int(value, PC_TOUCH_MIN_ROTARY_PULSE_DUTY, PC_TOUCH_MAX_ROTARY_PULSE_DUTY, &n)) { config->rotary_pulse_duty = n; return 1; }
+    }
+    return 0;
 }
 
 static void set_region(PcTouchLayout *out, int target, float cx_px, float cy_px, float radius_px) {
@@ -145,10 +260,11 @@ void pc_touch_layout_compute(const PcTouchConfig *config, float width, float hei
     out->drag_threshold = 0.05f * u;
 
     movement_left = !cfg.lefty;
-    /* The movement control (d-pad or analog) sits at the active side's bottom corner. Both target regions share the
-     * geometry; only the selected target is present. */
+    /* The movement control (d-pad, analog or rotary) sits at the active side's bottom corner. All target regions
+     * share the geometry; only the selected target is present. */
     {
-        int move_target = cfg.layout == PC_TOUCH_LAYOUT_ANALOG ? PC_TOUCH_TARGET_ANALOG : PC_TOUCH_TARGET_DPAD;
+        int move_target = cfg.layout == PC_TOUCH_LAYOUT_ANALOG ? PC_TOUCH_TARGET_ANALOG :
+                          cfg.layout == PC_TOUCH_LAYOUT_ROTARY ? PC_TOUCH_TARGET_ROTARY : PC_TOUCH_TARGET_DPAD;
         float mx = movement_left ? x0 + margin + r : x1 - margin - r;
         float my = y1 - margin - r;
 
@@ -317,9 +433,35 @@ static uint16_t direction_bits(const PcTouchLayout *layout, int target, float x,
     return bits;
 }
 
-static uint16_t finger_bits(const PcTouchPad *pad, const PcTouchFinger *f, float *stick_x, float *stick_y) {
-    const PcTouchLayout *layout = &pad->layout;
+static int rotary_camera_bit(const PcTouchPad *pad, const PcTouchFinger *f) {
+    int dir = f->rotary_dir;
 
+    if (dir == 0 || pad->config.rotary_camera == PC_TOUCH_CAMERA_OFF) {
+        return 0;
+    }
+    if (pad->config.rotary_invert) {
+        dir = -dir;
+    }
+    return dir > 0 ? PC_PAD_R1 : PC_PAD_L1;
+}
+
+static int rotary_pulse_on(const PcTouchPad *pad, const PcTouchFinger *f) {
+    int period = pad->config.rotary_pulse_period;
+    int on_frames;
+
+    if (period < PC_TOUCH_MIN_ROTARY_PULSE_PERIOD) period = PC_TOUCH_MIN_ROTARY_PULSE_PERIOD;
+    on_frames = period * pad->config.rotary_pulse_duty / 100;
+    if (on_frames < 1) on_frames = 1;
+    if (on_frames > period) on_frames = period;
+    return f->rotary_pulse_phase < on_frames;
+}
+
+static uint16_t finger_bits(const PcTouchPad *pad, const PcTouchFinger *f, uint16_t *logical,
+                            float *stick_x, float *stick_y) {
+    const PcTouchLayout *layout = &pad->layout;
+    uint16_t bits = 0;
+
+    if (logical != NULL) *logical = 0;
     if (stick_x != NULL) *stick_x = 0.0f;
     if (stick_y != NULL) *stick_y = 0.0f;
     if (!layout->config.enabled) {
@@ -328,41 +470,68 @@ static uint16_t finger_bits(const PcTouchPad *pad, const PcTouchFinger *f, float
     switch (f->target) {
     case PC_TOUCH_TARGET_DPAD:
     case PC_TOUCH_TARGET_ANALOG:
-        return direction_bits(layout, f->target, f->x, f->y, (float)pad->config.deadzone / 100.0f, stick_x, stick_y);
+        bits = direction_bits(layout, f->target, f->x, f->y, (float)pad->config.deadzone / 100.0f, stick_x, stick_y);
+        break;
+    case PC_TOUCH_TARGET_ROTARY: {
+        int cbit = rotary_camera_bit(pad, f);
+
+        bits = direction_bits(layout, f->target, f->x, f->y, (float)pad->config.deadzone / 100.0f, stick_x, stick_y);
+        if (logical != NULL) *logical = (uint16_t)(bits | (uint16_t)cbit);
+        if (cbit != 0 &&
+            (pad->config.rotary_camera == PC_TOUCH_CAMERA_HOLD || rotary_pulse_on(pad, f))) {
+            bits |= (uint16_t)cbit;
+        }
+        return bits;
+    }
     case PC_TOUCH_TARGET_CAMERA: {
         float dx_pts = (f->x - f->start_x) * layout->view_w;
 
-        if (dx_pts < -layout->drag_threshold) return PC_PAD_L1;
-        if (dx_pts > layout->drag_threshold) return PC_PAD_R1;
-        return 0;
+        if (dx_pts < -layout->drag_threshold) bits = PC_PAD_L1;
+        else if (dx_pts > layout->drag_threshold) bits = PC_PAD_R1;
+        break;
     }
     default:
         if (pc_touch_point_in_region(layout, f->target, f->x, f->y, 1.35f)) {
-            return target_bit(f->target);
+            bits = target_bit(f->target);
         }
-        return 0;
+        break;
     }
+    if (logical != NULL) *logical = bits;
+    return bits;
 }
 
 static void recompute(PcTouchPad *pad) {
     uint16_t old = pad->mask, mask = 0;
+    uint16_t old_haptic = pad->haptic_mask, haptic = 0;
     int i;
 
     if (pad->layout.config.enabled) {
         for (i = 0; i < PC_TOUCH_MAX_FINGERS; i++) {
-            if (pad->fingers[i].active) {
-                pad->fingers[i].bits = finger_bits(pad, &pad->fingers[i], NULL, NULL);
-                mask |= pad->fingers[i].bits;
+            PcTouchFinger *f = &pad->fingers[i];
+
+            if (f->active) {
+                uint16_t logical = 0;
+
+                f->bits = finger_bits(pad, f, &logical, NULL, NULL);
+                f->logical_bits = logical;
+                mask |= f->bits;
+                haptic |= logical;
+            } else {
+                f->bits = 0;
+                f->logical_bits = 0;
             }
         }
     } else {
         for (i = 0; i < PC_TOUCH_MAX_FINGERS; i++) {
             pad->fingers[i].bits = 0;
+            pad->fingers[i].logical_bits = 0;
         }
     }
     pad->press_edges |= (uint16_t)(mask & ~old);
     pad->release_edges |= (uint16_t)(old & ~mask);
+    pad->haptic_edges |= (uint16_t)(haptic & ~old_haptic);
     pad->mask = mask;
+    pad->haptic_mask = haptic;
 }
 
 static PcTouchFinger *find_finger(PcTouchPad *pad, uint64_t id) {
@@ -378,6 +547,119 @@ static PcTouchFinger *find_finger(PcTouchPad *pad, uint64_t id) {
 
 static int point_in_safe_area(const PcTouchLayout *layout, float x, float y) {
     return x >= layout->safe_x0 && x <= layout->safe_x1 && y >= layout->safe_y0 && y <= layout->safe_y1;
+}
+
+#define PC_TOUCH_PI 3.14159265358979323846f
+
+static float wrap_pi(float a) {
+    const float two_pi = 2.0f * PC_TOUCH_PI;
+
+    if (a > PC_TOUCH_PI) a -= two_pi;
+    if (a <= -PC_TOUCH_PI) a += two_pi;
+    return a;
+}
+
+static void rotary_reset_motion(PcTouchFinger *f, int have_angle, float angle) {
+    f->rotary_have_angle = have_angle;
+    f->rotary_prev_angle = angle;
+    f->rotary_accum = 0.0f;
+    f->rotary_reverse = 0.0f;
+    f->rotary_dir = 0;
+    f->rotary_pulse_phase = 0;
+}
+
+static void rotary_seed(const PcTouchPad *pad, PcTouchFinger *f, float x, float y) {
+    const PcTouchRegion *r = &pad->layout.region[PC_TOUCH_TARGET_ROTARY];
+    float dx, dy, radius, act;
+
+    f->rotary_accum = 0.0f;
+    f->rotary_reverse = 0.0f;
+    f->rotary_turn = 0.0f;
+    f->rotary_dir = 0;
+    f->rotary_pulse_phase = 0;
+    f->rotary_have_angle = 0;
+    f->rotary_prev_angle = 0.0f;
+    if (r->rx <= 0.0f || r->ry <= 0.0f) {
+        return;
+    }
+    dx = (x - r->cx) / r->rx;
+    dy = (y - r->cy) / r->ry;
+    radius = sqrtf(dx * dx + dy * dy);
+    act = (float)pad->config.rotary_activation / 100.0f;
+    if (radius > 0.001f && radius >= act) {
+        f->rotary_have_angle = 1;
+        f->rotary_prev_angle = atan2f(dy, dx);
+    }
+}
+
+static void rotary_motion(PcTouchPad *pad, PcTouchFinger *f, float x, float y) {
+    const PcTouchRegion *r = &pad->layout.region[PC_TOUCH_TARGET_ROTARY];
+    const PcTouchConfig *cfg = &pad->config;
+    float dx, dy, radius, angle, act, delta, scaled;
+    const float deg_to_rad = PC_TOUCH_PI / 180.0f;
+
+    if (f->target != PC_TOUCH_TARGET_ROTARY || r->rx <= 0.0f || r->ry <= 0.0f) {
+        return;
+    }
+    dx = (x - r->cx) / r->rx;
+    dy = (y - r->cy) / r->ry;
+    radius = sqrtf(dx * dx + dy * dy);
+    act = (float)cfg->rotary_activation / 100.0f;
+    if (radius <= 0.001f || radius < act) {
+        /* Near the centre: never accumulate twist or leave a camera direction latched. */
+        rotary_reset_motion(f, 0, 0.0f);
+        return;
+    }
+    angle = atan2f(dy, dx);
+    if (!f->rotary_have_angle) {
+        f->rotary_have_angle = 1;
+        f->rotary_prev_angle = angle;
+        return;
+    }
+    delta = wrap_pi(angle - f->rotary_prev_angle);
+    f->rotary_prev_angle = angle;
+    f->rotary_turn += delta;
+    if (cfg->rotary_camera == PC_TOUCH_CAMERA_OFF) {
+        f->rotary_dir = 0;
+        f->rotary_accum = 0.0f;
+        f->rotary_reverse = 0.0f;
+        return;
+    }
+    scaled = delta * ((float)cfg->rotary_gain / 100.0f);
+    if (fabsf(scaled) < (float)cfg->rotary_deadzone * deg_to_rad) {
+        return;
+    }
+    if (f->rotary_dir == 0) {
+        float threshold_rad = (float)cfg->rotary_threshold * deg_to_rad;
+
+        f->rotary_accum += scaled;
+        if (f->rotary_accum >= threshold_rad) {
+            f->rotary_dir = 1;
+            f->rotary_accum = 0.0f;
+            f->rotary_reverse = 0.0f;
+            f->rotary_pulse_phase = 0;
+        } else if (f->rotary_accum <= -threshold_rad) {
+            f->rotary_dir = -1;
+            f->rotary_accum = 0.0f;
+            f->rotary_reverse = 0.0f;
+            f->rotary_pulse_phase = 0;
+        }
+    } else {
+        float along = scaled * (float)f->rotary_dir;
+
+        if (along >= 0.0f) {
+            f->rotary_reverse -= along;
+            if (f->rotary_reverse < 0.0f) f->rotary_reverse = 0.0f;
+        } else {
+            f->rotary_reverse += -along;
+            if (f->rotary_reverse >= (float)cfg->rotary_hysteresis * deg_to_rad) {
+                f->rotary_dir = 0;
+                f->rotary_accum = 0.0f;
+                f->rotary_reverse = 0.0f;
+                f->rotary_pulse_phase = 0;
+            }
+        }
+    }
 }
 
 void pc_touch_pad_finger_down(PcTouchPad *pad, uint64_t id, float x, float y) {
@@ -418,7 +700,9 @@ void pc_touch_pad_finger_down(PcTouchPad *pad, uint64_t id, float x, float y) {
     slot->target = target;
     slot->x = slot->start_x = x;
     slot->y = slot->start_y = y;
-    slot->bits = finger_bits(pad, slot, NULL, NULL);
+    if (target == PC_TOUCH_TARGET_ROTARY) {
+        rotary_seed(pad, slot, x, y);
+    }
     recompute(pad);
 }
 
@@ -431,6 +715,9 @@ void pc_touch_pad_finger_motion(PcTouchPad *pad, uint64_t id, float x, float y) 
     f = find_finger(pad, id);
     if (f == NULL) {
         return;
+    }
+    if (pad->layout.config.enabled && f->target == PC_TOUCH_TARGET_ROTARY) {
+        rotary_motion(pad, f, x, y);
     }
     f->x = x;
     f->y = y;
@@ -483,6 +770,45 @@ uint16_t pc_touch_pad_take_press_edges(PcTouchPad *pad) {
     return edges;
 }
 
+uint16_t pc_touch_pad_take_haptic_edges(PcTouchPad *pad) {
+    uint16_t edges;
+
+    if (pad == NULL) {
+        return 0;
+    }
+    edges = pad->haptic_edges;
+    pad->haptic_edges = 0;
+    return edges;
+}
+
+void pc_touch_pad_tick(PcTouchPad *pad) {
+    int i, changed = 0;
+
+    if (pad == NULL) {
+        return;
+    }
+    pad->frame++;
+    if (!pad->layout_valid || !pad->layout.config.enabled ||
+        pad->config.rotary_camera != PC_TOUCH_CAMERA_PULSE) {
+        return;
+    }
+    for (i = 0; i < PC_TOUCH_MAX_FINGERS; i++) {
+        PcTouchFinger *f = &pad->fingers[i];
+
+        if (!f->active || f->target != PC_TOUCH_TARGET_ROTARY || f->rotary_dir == 0) {
+            continue;
+        }
+        f->rotary_pulse_phase++;
+        if (f->rotary_pulse_phase >= pad->config.rotary_pulse_period) {
+            f->rotary_pulse_phase = 0;
+        }
+        changed = 1;
+    }
+    if (changed) {
+        recompute(pad);
+    }
+}
+
 int pc_touch_pad_finger_count(const PcTouchPad *pad) {
     int i, n = 0;
 
@@ -496,7 +822,7 @@ int pc_touch_pad_finger_count(const PcTouchPad *pad) {
 }
 
 void pc_touch_pad_snapshot(const PcTouchPad *pad, PcTouchSnapshot *out) {
-    int i, best = -1;
+    int i, best = -1, rotary = -1;
 
     if (out == NULL) {
         return;
@@ -520,14 +846,34 @@ void pc_touch_pad_snapshot(const PcTouchPad *pad, PcTouchSnapshot *out) {
             (best < 0 || f->target == PC_TOUCH_TARGET_ANALOG)) {
             best = i;
         }
+        if (f->target == PC_TOUCH_TARGET_ROTARY) {
+            if (rotary < 0) {
+                rotary = i;
+            }
+            best = i;
+        }
     }
     if (best >= 0 && pad->layout_valid) {
         const PcTouchFinger *f = &pad->fingers[best];
         const PcTouchRegion *r = &pad->layout.region[f->target];
+        float dx = 0.0f, dy = 0.0f, radius = 0.0f;
 
         if (r->rx > 0.0f && r->ry > 0.0f) {
-            out->stick_x = clampf((f->x - r->cx) / r->rx, -1.0f, 1.0f);
-            out->stick_y = clampf((f->y - r->cy) / r->ry, -1.0f, 1.0f);
+            dx = (f->x - r->cx) / r->rx;
+            dy = (f->y - r->cy) / r->ry;
+            radius = sqrtf(dx * dx + dy * dy);
+            out->stick_x = clampf(dx, -1.0f, 1.0f);
+            out->stick_y = clampf(dy, -1.0f, 1.0f);
+        }
+        if (rotary >= 0) {
+            const PcTouchFinger *rf = &pad->fingers[rotary];
+
+            out->rotary_radius = radius;
+            out->rotary_angle = radius > 0.001f ? atan2f(dy, dx) : 0.0f;
+            out->rotary_turn = rf->rotary_turn;
+            out->rotary_dir = rf->rotary_dir != 0 && pad->config.rotary_camera != PC_TOUCH_CAMERA_OFF
+                                  ? (pad->config.rotary_invert ? -rf->rotary_dir : rf->rotary_dir)
+                                  : 0;
         }
     }
 }
