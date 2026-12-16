@@ -148,7 +148,7 @@ TREE = ["src/main/game.c", "src/main/game_80014AC0.c", "src/ovl/st05/text.c", "s
         "src/pc/gte/gte.c", "src/pc/gtetest/gtetest.c", "src/pc/gtetest/replay.c",
         "src/pc/cd/cd_image.c", "src/pc/cd/cd_drive.c", "src/pc/psyq/libcd.c", "src/pc/cdtest/cdtest.c",
         "src/pc/cdcheck/cdcheck.c", "src/pc/cd/xa.c", "src/pc/xatest/xatest.c", "src/pc/xacheck/xacheck.c",
-        "src/pc/xaplay/xaplay.c", "src/pc/runtime/clock.c", "src/pc/runtime/pad.c", "src/pc/runtime/touch_pad.c", "src/pc/psyq/libetc.c",
+        "src/pc/xaplay/xaplay.c", "src/pc/runtime/clock.c", "src/pc/runtime/motion_pad.c", "src/pc/runtime/pad.c", "src/pc/runtime/touch_pad.c", "src/pc/psyq/libetc.c",
         "src/pc/psyq/libapi.c", "src/pc/sdl/pad_sdl.c", "src/pc/padtest/padtest.c", "src/pc/padinput/padinput.c",
         "src/pc/data/chunk.c", "src/pc/data/datawalk.c", "src/pc/datatest/datatest.c", "src/pc/datacheck/datacheck.c",
         "src/pc/santest/santest.c", "src/pc/runtime/coro.c", "src/pc/psyq/libkernel.c", "src/pc/threadtest/threadtest.c",
@@ -203,7 +203,7 @@ def test_sources_are_split_into_game_runtime_and_selftest(tmp_path):
                        "src/pc/data/datawalk.c", "src/pc/gpu/cap_policy.c", "src/pc/gpu/display.c", "src/pc/gpu/framedump.c", "src/pc/gpu/gpu_classic.c", "src/pc/gpu/gpu_soft.c", "src/pc/gpu/png.c", "src/pc/gte/gte.c", "src/pc/psyq/libapi.c", "src/pc/psyq/libcard.c", "src/pc/psyq/libcd.c",
                        "src/pc/psyq/libetc.c", "src/pc/psyq/libgpu.c", "src/pc/psyq/libgte.c", "src/pc/psyq/libkernel.c", "src/pc/psyq/libsnd.c", "src/pc/psyq/libspu.c", "src/pc/psyq/libsys.c",
                        "src/pc/runtime/clock.c",
-                       "src/pc/runtime/coro.c", "src/pc/runtime/missing.c", "src/pc/runtime/pad.c", "src/pc/runtime/ps1ram.c",
+                       "src/pc/runtime/coro.c", "src/pc/runtime/missing.c", "src/pc/runtime/motion_pad.c", "src/pc/runtime/pad.c", "src/pc/runtime/ps1ram.c",
                        "src/pc/runtime/r4.c", "src/pc/runtime/touch_pad.c", "src/pc/spu/adpcm.c", "src/pc/spu/adsr.c", "src/pc/spu/mix.c", "src/pc/spu/reverb.c", "src/pc/spu/spu_ram.c",
                        "src/pc/spu/voice.c"]
     assert libgtetest == ["src/pc/libgtetest/libgtetest.c"] and "src/pc/libgtetest/libgtetest.c" not in runtime
@@ -292,6 +292,7 @@ def test_archives_hold_the_right_objects(tmp_path):
         "build/pc/obj/src/pc/runtime/clock.o",
         "build/pc/obj/src/pc/runtime/coro.o",
         "build/pc/obj/src/pc/runtime/missing.o",
+        "build/pc/obj/src/pc/runtime/motion_pad.o",
         "build/pc/obj/src/pc/runtime/pad.o",
         "build/pc/obj/src/pc/runtime/ps1ram.o",
         "build/pc/obj/src/pc/runtime/r4.o",
@@ -882,8 +883,9 @@ def test_ninja_accepts_the_file_and_plans_every_object(tmp_path):
     (bd / "build.ninja").write_text(text.replace("  pool = console\n", ""))
     r = subprocess.run(["ninja", "-n", "-f", "build/pc/build.ninja"], cwd=tmp_path, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr + r.stdout
-    # 70 = 67 + the release pc_game's own 2 objects (m7-relpath1: obj-release/, -DPC_RELEASE), cap_policy.c and touch_pad.c
-    assert r.stdout.count("CC ") == 70 and "OVL st05" in r.stdout and "CLOSURE" in r.stdout and "LINK build/pc/pc_game" in r.stdout and "LINK build/pc/release/pc_game" in r.stdout and "LINK build/pc/pc_selftest" in r.stdout and "SDL3" in r.stdout
+    # 71 = 67 + the release pc_game's own 2 objects (m7-relpath1: obj-release/, -DPC_RELEASE), cap_policy.c,
+    # motion_pad.c and touch_pad.c
+    assert r.stdout.count("CC ") == 71 and "OVL st05" in r.stdout and "CLOSURE" in r.stdout and "LINK build/pc/pc_game" in r.stdout and "LINK build/pc/release/pc_game" in r.stdout and "LINK build/pc/pc_selftest" in r.stdout and "SDL3" in r.stdout
     assert "LINK build/pc/pc_gputest" in r.stdout and "LINK build/pc/pc_gpusoft" in r.stdout
     assert "LINK build/pc/pc_gtetest" in r.stdout
 
@@ -1626,6 +1628,7 @@ def test_darwin_metal_presenter_objcxx_shader_and_weak_framework_wiring(tmp_path
         cmd = text.split(f"rule {rule}\n", 1)[1].split("\nrule ", 1)[0]
         assert "-framework Metal" in cmd and "-framework Foundation" in cmd and "-framework QuartzCore" in cmd, rule
         assert "-Wl,-weak_framework,MetalFX" in cmd, rule
+        assert "-framework CoreMotion" not in cmd, rule
     # No Linux linker constructs on Darwin.
     assert "--gc-sections" not in text and "-static-libstdc++" not in text
 
@@ -1792,6 +1795,7 @@ def test_ios_simulator_generation_uses_ios_flags_metal_and_no_desktop_targets(tm
     assert "-framework UIKit" in link_rule and "-framework Metal" in link_rule
     assert "-framework Foundation" in link_rule and "-framework QuartzCore" in link_rule
     assert "-framework AVFoundation" in link_rule and "-framework UniformTypeIdentifiers" in link_rule
+    assert "-framework CoreMotion" in link_rule
     assert "-Wl,-weak_framework,MetalFX" not in link_rule
     assert f"--ios-sdk iphonesimulator --deployment-target 16.0" in flat
     assert "macho_arena.py $out" in link_rule
@@ -1817,6 +1821,7 @@ def test_ios_device_generation_uses_device_triple_and_weak_metalfx(tmp_path, mon
         assert "-framework UIKit" in cmd and "-framework AVFoundation" in cmd and "-Wl,-weak_framework,MetalFX" in cmd
         assert "-framework UniformTypeIdentifiers" in cmd and "-framework Metal" in cmd
         assert "-framework Foundation" in cmd and "-framework QuartzCore" in cmd
+        assert "-framework CoreMotion" in cmd
     assert "--ios-sdk iphoneos --deployment-target 16.0" in flat
     assert "build_metal_shader.py --sdk iphoneos $in $out" in flat
 

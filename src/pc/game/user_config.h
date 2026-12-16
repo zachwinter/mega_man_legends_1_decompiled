@@ -62,6 +62,42 @@ typedef struct {
     char touch_rotary_camera[PC_USER_TOUCH_LAYOUT_MAX]; /* off, hold (default) or pulse */
     int touch_rotary_pulse_period;            /* pulse period in frames 2..120, default 8 */
     int touch_rotary_pulse_duty;              /* pulse on-time percent 5..100, default 50 */
+    /* Native CoreMotion controls (issue #33), [motion]; defaults all off (enabled=0, mode=off). */
+    int motion_enabled;                       /* 0 (default) or 1 */
+    char motion_mode[PC_USER_TOUCH_LAYOUT_MAX]; /* off (default), camera, move or both (gestures work in off too) */
+    char motion_camera_source[PC_USER_TOUCH_LAYOUT_MAX]; /* roll (default), twist or pitch_rate */
+    int motion_tilt_sensitivity;              /* percent 25..400, default 100 */
+    int motion_tilt_full_scale;               /* degrees 10..80 for full tilt, default 30 */
+    int motion_tilt_deadzone;                 /* degrees 0..45, default 8 */
+    int motion_tilt_hysteresis;               /* degrees 0..30, default 3 */
+    int motion_invert_x;                      /* 0/1 horizontal invert */
+    int motion_invert_y;                      /* 0/1 vertical invert */
+    int motion_smoothing_ms;                  /* low-pass time constant 0..500 ms, default 60 */
+    int motion_rotation_full_scale;           /* deg/s 20..720, default 120 */
+    int motion_camera_sensitivity;            /* percent 25..400, default 100 */
+    int motion_camera_threshold;              /* percent 5..100, default 35 */
+    int motion_camera_hysteresis;             /* percent 0..50, default 10 */
+    int motion_camera_pulse;                  /* 0/1 pulse L1/R1 instead of hold, default 0 */
+    int motion_camera_pulse_period;           /* frames 2..120, default 8 */
+    int motion_camera_pulse_duty;             /* percent 5..100, default 50 */
+    int motion_recenter_on_start;             /* 0/1 neutral pose captured on start, default 1 */
+    int motion_debug;                         /* 0/1 log raw/calibrated samples, default 0 */
+    int motion_debug_interval;                /* frames 1..600, default 30 */
+    int motion_gesture_hold_ms;               /* ms 20..500, default 90 */
+    char motion_lift_button[PC_USER_TOUCH_LAYOUT_MAX]; /* none or PS1 button, default cross (jump) */
+    int motion_lift_threshold;                /* hundredths of g 10..150, default 35 */
+    int motion_lift_confirm_frames;           /* frames 1..10, default 2 */
+    int motion_lift_cooldown_ms;              /* ms 50..2000, default 350 */
+    char motion_shake_button[PC_USER_TOUCH_LAYOUT_MAX]; /* default none */
+    int motion_shake_threshold;               /* hundredths of g 10..150, default 60 */
+    int motion_shake_window_ms;               /* ms 30..1000, default 180 */
+    int motion_shake_cooldown_ms;             /* ms 50..2000, default 400 */
+    char motion_twist_button[PC_USER_TOUCH_LAYOUT_MAX]; /* default none */
+    int motion_twist_threshold;               /* degrees 15..360, default 90 */
+    int motion_twist_cooldown_ms;             /* ms 50..2000, default 400 */
+    char motion_flick_button[PC_USER_TOUCH_LAYOUT_MAX]; /* default none */
+    int motion_flick_threshold;               /* deg/s 30..720, default 180 */
+    int motion_flick_cooldown_ms;             /* ms 50..2000, default 300 */
     int volume, mute;
     char card1[PC_USER_PATH_MAX];
     int card2;

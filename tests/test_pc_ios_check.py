@@ -207,3 +207,26 @@ def test_report_generation_and_analyze_log_cli(tmp_path, capsys):
     assert "title" in json.loads((tmp_path / "analyze" / "report.json").read_text())["scenarios"]
     assert check.main(["list"]) == 0
     assert "newgame-ruin" in capsys.readouterr().out
+
+
+def test_parse_motion_startup_config_gestures_and_sensor_fallback():
+    log = """\
+pc_game: ios motion: enabled=1 mode=both camera_source=twist tilt_sens=150 tilt_full=40 tilt_deadzone=12 tilt_hysteresis=5 invert_x=1 invert_y=1 smoothing_ms=120 rotation_full=200 camera_sens=130 camera_threshold=45 camera_hysteresis=15 camera_pulse=1 pulse_period=12 pulse_duty=40 recenter_on_start=0 debug=1 debug_interval=15
+pc_game: ios motion: gestures hold_ms=120 lift=triangle/50/3/500 shake=circle/80/240/600 twist=square/120/700 flick=l1/240/450
+pc_game: ios motion: sensor=available interval_ms=16 queue=pc_motion
+"""
+    motion = check.parse_startup_report(log)["motion"]
+    assert motion["enabled"] == 1 and motion["mode"] == "both" and motion["camera_source"] == "twist"
+    assert motion["tilt_sensitivity"] == 150 and motion["tilt_deadzone"] == 12 and motion["smoothing_ms"] == 120
+    assert motion["camera_threshold"] == 45 and motion["camera_pulse"] == 1 and motion["pulse_period"] == 12
+    assert motion["sensor"] == "available" and motion["reason"] == ""
+    assert motion["gestures"]["hold_ms"] == 120
+    assert motion["gestures"]["lift"] == {"button": "triangle", "threshold": 50, "confirm_frames": 3, "cooldown_ms": 500}
+    assert motion["gestures"]["shake"]["button"] == "circle"
+    assert motion["gestures"]["twist"]["button"] == "square"
+    assert motion["gestures"]["flick"]["button"] == "l1"
+    sim = log.replace("sensor=available interval_ms=16 queue=pc_motion",
+                      "sensor=unavailable reason=iOS Simulator has no motion sensors")
+    m2 = check.parse_startup_report(sim)["motion"]
+    assert m2["sensor"] == "unavailable" and "Simulator" in m2["reason"]
+    assert "motion" in check.checklist_by_id()

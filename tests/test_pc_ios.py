@@ -68,6 +68,7 @@ def test_ios_info_plist_has_landscape_iphone_ipad_and_sdl_scene_delegate():
     assert sim["UIApplicationSupportsIndirectInputEvents"] is True
     assert sim["CADisableMinimumFrameDurationOnPhone"] is True
     assert sim["UIFileSharingEnabled"] is True and sim["LSSupportsOpeningDocumentsInPlace"] is True
+    assert isinstance(sim["NSMotionUsageDescription"], str) and "motion" in sim["NSMotionUsageDescription"].lower()
     assert "UIBackgroundModes" not in sim            # game suspends in background; no background audio mode
     device = ios_app.make_info_plist(APP_NAME, APP_ID, "1.0", "16.0", "device")
     assert device["CFBundleSupportedPlatforms"] == ["iPhoneOS"]
@@ -1512,4 +1513,9 @@ def test_ios_bundle_verifier_requires_file_sharing_keys(tmp_path):
     info["UIFileSharingEnabled"] = False
     (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
     with pytest.raises(ios_app.BuildError, match="UIFileSharingEnabled"):
+        ios_app.verify_bundle(bundle)
+    info = ios_app.make_info_plist(APP_NAME, APP_ID, "1.0", "16.0", "simulator")
+    del info["NSMotionUsageDescription"]
+    (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
+    with pytest.raises(ios_app.BuildError, match="NSMotionUsageDescription"):
         ios_app.verify_bundle(bundle)

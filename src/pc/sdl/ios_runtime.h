@@ -6,6 +6,7 @@
  * src/pc/gpu/metal/ios_runtime.mm for the iOS build; the desktop build keeps using desktop paths/audio unchanged. */
 
 #include <stddef.h>
+#include "../runtime/motion_pad.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -69,6 +70,21 @@ void pc_ios_touch_overlay_refresh(void);
 void pc_ios_touch_overlay_remove(void);
 /* Light UIImpactFeedbackGenerator tap for a new touch button press (no-op on Simulator / when unavailable). */
 void pc_ios_haptic_tap(void);
+
+/* Native CoreMotion bridge (issue #33). The manager samples CMDeviceMotion at 60 Hz on a background queue, copies the
+ * latest calibrated gravity/user-acceleration/rotation-rate snapshot thread-safely, and feeds video.c -> the pure-C
+ * mapper (motion_pad.h). start() logs the sensor availability reason (the Simulator and devices without device motion
+ * stay inert, never crash); set_active(0/1) stops/starts sampling on app lifecycle pause/resume; stop() tears down.
+ * latest() returns 1 with the latest sample (or 0 before the first sample) and attaches the current interface
+ * orientation. recenter() requests a neutral-pose capture consumed by take_recenter() in the video pump. */
+int pc_ios_motion_start(const PcMotionConfig *config);
+void pc_ios_motion_stop(void);
+void pc_ios_motion_set_active(int active);
+int pc_ios_motion_latest(PcMotionSample *out);
+void pc_ios_motion_recenter(void);
+int pc_ios_motion_take_recenter(void);
+int pc_ios_motion_available(void);
+const char *pc_ios_motion_status_reason(void);
 
 #ifdef __cplusplus
 }

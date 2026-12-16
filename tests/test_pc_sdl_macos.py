@@ -195,6 +195,33 @@ int main(void) {
         CHECK(tc.rotary_pulse_period == 10 && tc.rotary_pulse_duty == 30);
         tc = pc_video_touch_config_from_user(NULL);
         CHECK(tc.layout == PC_TOUCH_LAYOUT_DPAD && tc.rotary_camera == PC_TOUCH_CAMERA_HOLD);
+        {
+            PcMotionConfig mc;
+            PcUserConfig m;
+
+            memset(&m, 0, sizeof(m));
+            m.motion_enabled = 1;
+            snprintf(m.motion_mode, sizeof(m.motion_mode), "both");
+            snprintf(m.motion_camera_source, sizeof(m.motion_camera_source), "twist");
+            m.motion_tilt_sensitivity = 150;
+            m.motion_tilt_deadzone = 12;
+            m.motion_camera_threshold = 45;
+            m.motion_smoothing_ms = 120;
+            m.motion_camera_pulse = 1;
+            snprintf(m.motion_lift_button, sizeof(m.motion_lift_button), "triangle");
+            m.motion_lift_threshold = 50;
+            snprintf(m.motion_shake_button, sizeof(m.motion_shake_button), "circle");
+            snprintf(m.motion_twist_button, sizeof(m.motion_twist_button), "square");
+            snprintf(m.motion_flick_button, sizeof(m.motion_flick_button), "l1");
+            mc = pc_video_motion_config_from_user(&m);
+            CHECK(mc.enabled == 1 && mc.mode == PC_MOTION_MODE_BOTH && mc.camera_source == PC_MOTION_CAMERA_TWIST);
+            CHECK(mc.tilt_sensitivity == 150 && mc.tilt_deadzone == 12 && mc.camera_threshold == 45);
+            CHECK(mc.smoothing_ms == 120 && mc.camera_pulse == 1);
+            CHECK(mc.lift_button == PC_PAD_TRIANGLE && mc.lift_threshold == 50);
+            CHECK(mc.shake_button == PC_PAD_CIRCLE && mc.twist_button == PC_PAD_SQUARE && mc.flick_button == PC_PAD_L1);
+            mc = pc_video_motion_config_from_user(NULL);
+            CHECK(mc.enabled == 0 && mc.mode == PC_MOTION_MODE_OFF && mc.lift_button == PC_PAD_CROSS);
+        }
     }
     v = pc_video_open_player(2, 0, &cfg, 0, err, sizeof(err));
     CHECK(v != NULL);
@@ -1176,6 +1203,79 @@ int main(void) {
         pc_pad_sdl_set_touch_config(NULL);
     }
 
+    /* native motion controls (issue #33): mapper mask ORed with touch/gamepad, haptic edges, release_all */
+    {
+        PcMotionConfig mcfg;
+        PcMotionSample ms;
+        PcMotionSnapshot msnap;
+        PcTouchConfig tcfg;
+        PcTouchLayout tlayout;
+        PcTouchSnapshot tsnap;
+        PcTouchRegion tr;
+        SDL_Event e;
+
+        memset(&ms, 0, sizeof(ms));
+        ms.orientation = PC_MOTION_ORIENTATION_LANDSCAPE_LEFT;
+        ms.valid = 1;
+        ms.gravity_x = 1.0f; ms.gravity_y = 0.0f; ms.gravity_z = 0.0f;
+        pc_motion_config_init(&mcfg);
+        mcfg.enabled = 1;
+        mcfg.mode = PC_MOTION_MODE_MOVE;
+        mcfg.smoothing_ms = 0;
+        mcfg.tilt_deadzone = 5;
+        mcfg.tilt_hysteresis = 2;
+        pc_pad_sdl_set_motion_config(&mcfg);
+        CHECK(pc_pad_sdl_motion_enabled());
+        CHECK(pc_pad_sdl_motion_update(&ms, 1.0f / 60.0f) == 0);
+        CHECK(pc_pad_sdl_mask() == 0);
+        ms.gravity_x = cosf(12.0f * 3.14159265f / 180.0f);
+        ms.gravity_y = sinf(12.0f * 3.14159265f / 180.0f);
+        CHECK(pc_pad_sdl_motion_update(&ms, 1.0f / 60.0f) == PC_PAD_RIGHT);
+        CHECK(pc_pad_sdl_mask() == PC_PAD_RIGHT);
+        CHECK(pc_pad_sdl_motion_take_haptic_edge());
+        CHECK(!pc_pad_sdl_motion_take_haptic_edge());
+        CHECK(pc_pad_sdl_motion_state(&mcfg, &msnap) && (msnap.mask & PC_PAD_RIGHT));
+        /* touch finger Cross is ORed with motion right */
+        pc_touch_config_init(&tcfg);
+        pc_pad_sdl_set_touch_config(&tcfg);
+        pc_pad_sdl_touch_set_viewport(844, 390, 59, 0, 59, 21);
+        CHECK(pc_pad_sdl_touch_state(&tcfg, &tlayout, &tsnap));
+        tr = tlayout.region[PC_TOUCH_TARGET_CROSS];
+        memset(&e, 0, sizeof(e));
+        e.type = SDL_EVENT_FINGER_DOWN; e.tfinger.touchID = 3; e.tfinger.fingerID = 51;
+        e.tfinger.x = tr.cx; e.tfinger.y = tr.cy;
+        pc_pad_sdl_handle_event(&e);
+        CHECK(pc_pad_sdl_mask() == (PC_PAD_RIGHT | PC_PAD_CROSS));
+        /* gamepad Square is ORed too */
+        CHECK(SDL_SetJoystickVirtualButton(pa, SDL_GAMEPAD_BUTTON_WEST, true));
+        SDL_UpdateJoysticks();
+        CHECK(pc_pad_sdl_mask() == (PC_PAD_RIGHT | PC_PAD_CROSS | PC_PAD_SQUARE));
+        CHECK(SDL_SetJoystickVirtualButton(pa, SDL_GAMEPAD_BUTTON_WEST, false));
+        SDL_UpdateJoysticks();
+        pc_pad_sdl_release_all();
+        CHECK(pc_pad_sdl_mask() == 0);
+        /* physical lift -> Cross (jump) gesture through the same pad mask */
+        mcfg.mode = PC_MOTION_MODE_OFF;
+        mcfg.lift_threshold = 35;
+        mcfg.lift_confirm_frames = 2;
+        mcfg.gesture_hold_ms = 90;
+        pc_pad_sdl_set_motion_config(&mcfg);
+        memset(&ms, 0, sizeof(ms));
+        ms.orientation = PC_MOTION_ORIENTATION_LANDSCAPE_LEFT; ms.valid = 1;
+        ms.gravity_x = 1.0f;
+        pc_pad_sdl_motion_recenter();
+        pc_pad_sdl_motion_update(&ms, 1.0f / 60.0f);
+        ms.accel_x = -0.5f;
+        CHECK(pc_pad_sdl_motion_update(&ms, 1.0f / 60.0f) == 0);
+        CHECK(pc_pad_sdl_motion_update(&ms, 1.0f / 60.0f) == PC_PAD_CROSS);
+        CHECK(pc_pad_sdl_mask() == PC_PAD_CROSS);
+        CHECK(pc_pad_sdl_motion_take_haptic_edge());
+        pc_pad_sdl_motion_release_all();
+        CHECK(pc_pad_sdl_mask() == 0);
+        pc_pad_sdl_set_motion_config(NULL);
+        CHECK(!pc_pad_sdl_motion_enabled());
+    }
+
     detach_pad(pa, ida);
     CHECK(pc_pad_sdl_gamepad_count() == 0);
     CHECK(pc_pad_sdl_mask() == 0);
@@ -1188,7 +1288,7 @@ int main(void) {
 }
 '''
 
-SDL_SOURCES = ["src/pc/sdl/video.c", "src/pc/sdl/pad_sdl.c", "src/pc/runtime/touch_pad.c", "src/pc/runtime/pc_log.c", "src/pc/sdl/app_identity.c",
+SDL_SOURCES = ["src/pc/sdl/video.c", "src/pc/sdl/pad_sdl.c", "src/pc/runtime/touch_pad.c", "src/pc/runtime/motion_pad.c", "src/pc/runtime/pc_log.c", "src/pc/sdl/app_identity.c",
                "src/pc/gpu/presenter.c", "src/pc/gpu/temporal.c", "src/pc/gpu/cap_policy.c",
                "src/pc/gpu/gpu_front.c", "src/pc/gpu/flicker.c", "src/pc/gpu/gpu_soft.c",
                "src/pc/gpu/gpu_classic.c", "src/pc/gpu/metal/metal_presenter.mm"]
@@ -1270,7 +1370,7 @@ void ps1_fatal(const char *fmt, ...) { (void)fmt; __builtin_trap(); }
     defines = ["-DSDL_GetTicksNS=__wrap_SDL_GetTicksNS", "-DSDL_DelayNS=__wrap_SDL_DelayNS",
                "-DSDL_RenderPresent=__wrap_SDL_RenderPresent"]
     sources = [str(ROOT / "tests/pc_pacing.c"), str(ROOT / "src/pc/sdl/video.c"), str(ROOT / "src/pc/sdl/pad_sdl.c"),
-               str(ROOT / "src/pc/runtime/touch_pad.c"), str(ROOT / "src/pc/runtime/pc_log.c"),
+               str(ROOT / "src/pc/runtime/touch_pad.c"), str(ROOT / "src/pc/runtime/motion_pad.c"), str(ROOT / "src/pc/runtime/pc_log.c"),
                str(ROOT / "src/pc/sdl/app_identity.c"), str(ROOT / "src/pc/gpu/presenter.c"),
                str(ROOT / "src/pc/gpu/temporal.c"), str(ROOT / "src/pc/gpu/cap_policy.c"),
                str(ROOT / "src/pc/gpu/gpu_front.c"), str(ROOT / "src/pc/gpu/flicker.c"),
@@ -1306,7 +1406,7 @@ def test_darwin_audio_dummy_device_latency_gain_mute_and_fallback(tmp_path):
 
 
 def test_darwin_pad_sdl_keyboard_and_virtual_gamepad_on_dummy(tmp_path):
-    prog = compile_probe(tmp_path, "pad_probe", PAD_PROBE, ["src/pc/sdl/pad_sdl.c", "src/pc/runtime/touch_pad.c"])
+    prog = compile_probe(tmp_path, "pad_probe", PAD_PROBE, ["src/pc/sdl/pad_sdl.c", "src/pc/runtime/touch_pad.c", "src/pc/runtime/motion_pad.c"])
     p = run([str(prog)])
     assert p.returncode == 0, p.stdout + p.stderr
     assert "pc-sdl-pad-probe: PASS" in p.stdout

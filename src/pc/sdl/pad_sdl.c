@@ -72,6 +72,10 @@ static void *admit_user;
 static PcTouchPad touch;
 static PcTouchConfig touch_config;
 static int touch_config_set;
+static PcMotionPad motion;
+static PcMotionConfig motion_config;
+static int motion_config_set;
+static int motion_initialized;
 static int touch_viewport_valid;
 static int touch_view_w, touch_view_h;
 static int touch_safe_left, touch_safe_top, touch_safe_right, touch_safe_bottom;
@@ -97,6 +101,55 @@ static void touch_defaults(void) {
         touch_config_set = 1;
     }
     pc_touch_config_clamp(&touch_config);
+}
+
+static void motion_defaults(void) {
+    if (!motion_config_set) {
+        pc_motion_config_init(&motion_config);
+        motion_config_set = 1;
+    }
+    pc_motion_config_clamp(&motion_config);
+}
+
+void pc_pad_sdl_set_motion_config(const PcMotionConfig *config) {
+    if (config != NULL) {
+        motion_config = *config;
+    } else {
+        pc_motion_config_init(&motion_config);
+    }
+    pc_motion_config_clamp(&motion_config);
+    motion_config_set = 1;
+    if (motion_initialized) {
+        pc_motion_pad_set_config(&motion, &motion_config);
+    }
+}
+
+void pc_pad_sdl_motion_recenter(void) {
+    pc_motion_pad_recenter(&motion);
+}
+
+void pc_pad_sdl_motion_release_all(void) {
+    pc_motion_pad_release_all(&motion);
+}
+
+uint16_t pc_pad_sdl_motion_update(const PcMotionSample *sample, float dt) {
+    return pc_motion_pad_update(&motion, sample, dt);
+}
+
+int pc_pad_sdl_motion_enabled(void) {
+    return motion.config.enabled != 0;
+}
+
+int pc_pad_sdl_motion_state(PcMotionConfig *config, PcMotionSnapshot *snapshot) {
+    if (config != NULL) *config = motion.config;
+    if (snapshot != NULL) pc_motion_pad_snapshot(&motion, snapshot);
+    return motion.config.enabled != 0;
+}
+
+int pc_pad_sdl_motion_take_haptic_edge(void) {
+    uint16_t edges = pc_motion_pad_take_haptic_edges(&motion);
+
+    return motion.config.enabled && edges != 0;
 }
 
 static void touch_recompute_layout(void) {
@@ -424,6 +477,9 @@ int pc_pad_sdl_init(void) {
     touch_defaults();
     pc_touch_pad_init(&touch, &touch_config);
     touch_dirty = 1;
+    motion_defaults();
+    pc_motion_pad_init(&motion, &motion_config);
+    motion_initialized = 1;
     if (touch_viewport_valid) {
         touch_viewport_valid = 0;
         pc_pad_sdl_touch_set_viewport(touch_view_w, touch_view_h, touch_safe_left, touch_safe_top,
@@ -464,6 +520,8 @@ void pc_pad_sdl_quit(void) {
 
     pc_pad_set_source(NULL);
     pc_touch_pad_release_all(&touch);
+    pc_motion_pad_release_all(&motion);
+    motion_initialized = 0;
     touch_dirty = 0;
     touch_script_count = 0;
     touch_script_active = 0;
@@ -546,6 +604,7 @@ void pc_pad_sdl_release_all(void) {
         key_down[i] = false;
     }
     pc_touch_pad_release_all(&touch);
+    pc_motion_pad_release_all(&motion);
     touch_dirty = 1;
     prune_gamepads();
     /* Re-enumerate on lifecycle resume/focus loss so a controller connected while backgrounded is picked up even if
@@ -605,6 +664,7 @@ u16 pc_pad_sdl_mask(void) {
         }
     }
     m |= pc_touch_pad_mask(&touch);
+    m |= pc_motion_pad_mask(&motion);
     return m;
 }
 

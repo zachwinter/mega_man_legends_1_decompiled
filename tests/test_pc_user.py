@@ -103,6 +103,43 @@ int main(int argc, char **argv) {
             config.touch_rotary_pulse_period = 10;
             config.touch_rotary_pulse_duty = 30;
         }
+        if (strcmp(argv[1], "motiontouchedit") == 0) {
+            config.motion_enabled = 1;
+            strcpy(config.motion_mode, "both");
+            strcpy(config.motion_camera_source, "twist");
+            config.motion_tilt_sensitivity = 150;
+            config.motion_tilt_full_scale = 40;
+            config.motion_tilt_deadzone = 12;
+            config.motion_tilt_hysteresis = 5;
+            config.motion_invert_x = 1;
+            config.motion_invert_y = 1;
+            config.motion_smoothing_ms = 120;
+            config.motion_rotation_full_scale = 200;
+            config.motion_camera_sensitivity = 130;
+            config.motion_camera_threshold = 45;
+            config.motion_camera_hysteresis = 15;
+            config.motion_camera_pulse = 1;
+            config.motion_camera_pulse_period = 12;
+            config.motion_camera_pulse_duty = 40;
+            config.motion_recenter_on_start = 0;
+            config.motion_debug = 1;
+            config.motion_debug_interval = 15;
+            config.motion_gesture_hold_ms = 120;
+            strcpy(config.motion_lift_button, "triangle");
+            config.motion_lift_threshold = 50;
+            config.motion_lift_confirm_frames = 3;
+            config.motion_lift_cooldown_ms = 500;
+            strcpy(config.motion_shake_button, "circle");
+            config.motion_shake_threshold = 80;
+            config.motion_shake_window_ms = 240;
+            config.motion_shake_cooldown_ms = 600;
+            strcpy(config.motion_twist_button, "square");
+            config.motion_twist_threshold = 120;
+            config.motion_twist_cooldown_ms = 700;
+            strcpy(config.motion_flick_button, "l1");
+            config.motion_flick_threshold = 240;
+            config.motion_flick_cooldown_ms = 450;
+        }
         if (strcmp(argv[1], "fail") == 0) {
             const struct rlimit limit = {8, 8};
             if (signal(SIGXFSZ, SIG_IGN) == SIG_ERR || setrlimit(RLIMIT_FSIZE, &limit) != 0) return 3;
@@ -130,6 +167,25 @@ int main(int argc, char **argv) {
            config.touch_rotary_activation, config.touch_rotary_invert, config.touch_rotary_camera);
     printf("touch.rotary_pulse_period=%d\ntouch.rotary_pulse_duty=%d\n",
            config.touch_rotary_pulse_period, config.touch_rotary_pulse_duty);
+    printf("motion.enabled=%d\nmotion.mode=%s\nmotion.camera_source=%s\n",
+           config.motion_enabled, config.motion_mode, config.motion_camera_source);
+    printf("motion.tilt=%d/%d/%d/%d\ninvert=%d/%d\nsmoothing=%d\nrotation=%d\n",
+           config.motion_tilt_sensitivity, config.motion_tilt_full_scale, config.motion_tilt_deadzone,
+           config.motion_tilt_hysteresis, config.motion_invert_x, config.motion_invert_y,
+           config.motion_smoothing_ms, config.motion_rotation_full_scale);
+    printf("motion.camera=%d/%d/%d/%d/%d/%d\n",
+           config.motion_camera_sensitivity, config.motion_camera_threshold, config.motion_camera_hysteresis,
+           config.motion_camera_pulse, config.motion_camera_pulse_period, config.motion_camera_pulse_duty);
+    printf("motion.misc=%d/%d/%d/%d\n", config.motion_recenter_on_start, config.motion_debug,
+           config.motion_debug_interval, config.motion_gesture_hold_ms);
+    printf("motion.lift=%s/%d/%d/%d\n", config.motion_lift_button, config.motion_lift_threshold,
+           config.motion_lift_confirm_frames, config.motion_lift_cooldown_ms);
+    printf("motion.shake=%s/%d/%d/%d\n", config.motion_shake_button, config.motion_shake_threshold,
+           config.motion_shake_window_ms, config.motion_shake_cooldown_ms);
+    printf("motion.twist=%s/%d/%d\n", config.motion_twist_button, config.motion_twist_threshold,
+           config.motion_twist_cooldown_ms);
+    printf("motion.flick=%s/%d/%d\n", config.motion_flick_button, config.motion_flick_threshold,
+           config.motion_flick_cooldown_ms);
     for (i = 0; i < PC_USER_RECENT_MAX; i++) printf("recent%d=%s\n", i + 1, config.recent[i]);
     for (i = 0; i < PC_USER_BUTTONS; i++) {
         printf("key.%s=%s\npad.%s=%s\n", pc_user_button_name(i), config.keyboard[i], pc_user_button_name(i), config.gamepad[i]);
@@ -448,6 +504,89 @@ def test_touch_settings_defaults_parse_save_and_validation(parser, player_env):
     assert "rotary_camera=pulse" in saved and "rotary_threshold=45" in saved and "rotary_invert=1" in saved
 
 
+def test_motion_settings_defaults_parse_save_and_validation(parser, player_env):
+    """issue #33: [motion] defaults off, keys parse/clamp, persist through save and validate buttons/modes."""
+    got, warnings = parsed(parser, player_env)
+    assert not warnings
+    assert (got["motion.enabled"], got["motion.mode"], got["motion.camera_source"]) == ("0", "off", "roll")
+    assert got["motion.tilt"] == "100/30/8/3"
+    assert got["invert"] == "0/0" and got["smoothing"] == "60" and got["rotation"] == "120"
+    assert got["motion.camera"] == "100/35/10/0/8/50"
+    assert got["motion.misc"] == "1/0/30/90"
+    assert got["motion.lift"] == "cross/35/2/350"
+    assert got["motion.shake"] == "none/60/180/400"
+    assert got["motion.twist"] == "none/90/400"
+    assert got["motion.flick"] == "none/180/300"
+
+    settings(player_env, "[motion]\nenabled=1\nmode=both\ncamera_source=twist\n"
+                        "tilt_sensitivity=150\ntilt_full_scale=40\ntilt_deadzone=12\ntilt_hysteresis=5\n"
+                        "invert_x=1\ninvert_y=1\nsmoothing_ms=120\nrotation_full_scale=200\n"
+                        "camera_sensitivity=130\ncamera_threshold=45\ncamera_hysteresis=15\n"
+                        "camera_pulse=1\ncamera_pulse_period=12\ncamera_pulse_duty=40\n"
+                        "recenter_on_start=0\ndebug=1\ndebug_interval=15\ngesture_hold_ms=120\n"
+                        "lift_button=triangle\nlift_threshold=50\nlift_confirm_frames=3\nlift_cooldown_ms=500\n"
+                        "shake_button=circle\nshake_threshold=80\nshake_window_ms=240\nshake_cooldown_ms=600\n"
+                        "twist_button=square\ntwist_threshold=120\ntwist_cooldown_ms=700\n"
+                        "flick_button=l1\nflick_threshold=240\nflick_cooldown_ms=450\n")
+    got, warnings = parsed(parser, player_env)
+    assert not warnings
+    assert (got["motion.enabled"], got["motion.mode"], got["motion.camera_source"]) == ("1", "both", "twist")
+    assert got["motion.tilt"] == "150/40/12/5" and got["invert"] == "1/1"
+    assert got["smoothing"] == "120" and got["rotation"] == "200"
+    assert got["motion.camera"] == "130/45/15/1/12/40"
+    assert got["motion.misc"] == "0/1/15/120"
+    assert got["motion.lift"] == "triangle/50/3/500"
+    assert got["motion.shake"] == "circle/80/240/600"
+    assert got["motion.twist"] == "square/120/700"
+    assert got["motion.flick"] == "l1/240/450"
+
+    settings(player_env, "[motion]\nenabled=2\nmode=spin\ncamera_source=flick\ntilt_sensitivity=24\n"
+                        "tilt_full_scale=81\ntilt_deadzone=46\ntilt_hysteresis=31\ninvert_x=2\ninvert_y=-1\n"
+                        "smoothing_ms=501\nrotation_full_scale=721\ncamera_sensitivity=25x\n"
+                        "camera_threshold=4\ncamera_hysteresis=51\ncamera_pulse=2\ncamera_pulse_period=1\n"
+                        "camera_pulse_duty=4\nrecenter_on_start=3\ndebug=2\ndebug_interval=0\n"
+                        "gesture_hold_ms=19\nlift_button=select+start\nlift_threshold=9\n"
+                        "lift_confirm_frames=11\nlift_cooldown_ms=49\nshake_button=jump\n"
+                        "shake_threshold=151\nshake_window_ms=29\nshake_cooldown_ms=2001\n"
+                        "twist_button=none\ntwist_threshold=14\ntwist_cooldown_ms=49\n"
+                        "flick_button=run\nflick_threshold=29\nflick_cooldown_ms=2001\n")
+    got, warnings = parsed(parser, player_env)
+    assert (got["motion.enabled"], got["motion.mode"], got["motion.camera_source"]) == ("0", "off", "roll")
+    assert got["motion.tilt"] == "100/30/8/3" and got["invert"] == "0/0"
+    assert got["smoothing"] == "60" and got["rotation"] == "120"
+    assert got["motion.camera"] == "100/35/10/0/8/50"
+    assert got["motion.misc"] == "1/0/30/90"
+    assert got["motion.lift"] == "cross/35/2/350"
+    assert got["motion.shake"] == "none/60/180/400"
+    assert got["motion.twist"] == "none/90/400"
+    assert got["motion.flick"] == "none/180/300"
+    assert len(warnings.splitlines()) == 34
+
+    settings(player_env, "")
+    p = run([parser, "motiontouchedit"], env=player_env)
+    assert p.returncode == 0, p.stderr
+    got, warnings = parsed(parser, player_env)
+    assert not warnings
+    assert (got["motion.enabled"], got["motion.mode"], got["motion.camera_source"]) == ("1", "both", "twist")
+    assert got["motion.tilt"] == "150/40/12/5" and got["invert"] == "1/1"
+    assert got["smoothing"] == "120" and got["rotation"] == "200"
+    assert got["motion.camera"] == "130/45/15/1/12/40"
+    assert got["motion.misc"] == "0/1/15/120"
+    assert got["motion.lift"] == "triangle/50/3/500"
+    assert got["motion.shake"] == "circle/80/240/600"
+    assert got["motion.twist"] == "square/120/700"
+    assert got["motion.flick"] == "l1/240/450"
+    saved = (Path(player_env["XDG_CONFIG_HOME"]) / "mml-pc/config.ini").read_text()
+    assert "[motion]" in saved
+    for needle in ("motion_enabled", "enabled=1", "mode=both", "camera_source=twist", "lift_button=triangle",
+                   "shake_button=circle", "twist_button=square", "flick_button=l1", "tilt_deadzone=12",
+                   "camera_threshold=45", "debug=1"):
+        if needle == "motion_enabled":
+            assert "motion_enabled" not in saved
+        else:
+            assert needle in saved, needle
+
+
 @pytest.mark.parametrize("key,value,field,default", [
     ("scale", "0", "scale", "2"), ("scale", "9", "scale", "2"), ("scale", "2junk", "scale", "2"),
     ("scale", "99999999999999999999999", "scale", "2"), ("fullscreen", "yes", "fullscreen", "0"),
@@ -671,7 +810,7 @@ int main(void) {
     flags = run(["pkg-config", "--static", "--libs", "sdl3"], env=env)
     assert flags.returncode == 0, flags.stderr
     program = tmp_path / "sdl_probe"
-    c_sources = [source, "src/pc/sdl/video.c", "src/pc/sdl/pad_sdl.c", "src/pc/runtime/touch_pad.c", "src/pc/runtime/pc_log.c", "src/pc/sdl/app_identity.c",
+    c_sources = [source, "src/pc/sdl/video.c", "src/pc/sdl/pad_sdl.c", "src/pc/runtime/touch_pad.c", "src/pc/runtime/motion_pad.c", "src/pc/runtime/pc_log.c", "src/pc/sdl/app_identity.c",
                  "src/pc/gpu/presenter.c", "src/pc/gpu/temporal.c"]
     common = ["-std=gnu17", "-Wall", "-Wextra", "-Werror", "-DVERSION_PC", "-DNON_MATCHING", "-Iinclude",
               "-Isrc/pc/runtime", "-Isrc/pc/sdl", f"-I{install}/include"]

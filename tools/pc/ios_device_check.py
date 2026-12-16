@@ -81,6 +81,11 @@ CHECKLIST = [
     {"id": "gamepad", "title": "Bluetooth controller", "kind": "manual", "scenario": None,
      "details": "Pair MFi/Xbox/DualSense in Settings -> Bluetooth; verify startup detection, hotplug, disconnect/"
                 "reconnect, OR coexistence with touch overlay, [gamepad] bindings and 'ios input: gamepad' log lines."},
+    {"id": "motion", "title": "CoreMotion tilt/gesture controls", "kind": "manual", "scenario": None,
+     "details": "Physical device with [motion] enabled=1: tilt move arrows/camera L1/R1, physical lift-to-jump Cross, "
+                "optional shake/twist/flick buttons, recenter/calibration, cooldowns, invert/deadzone/smoothing and OR "
+                "coexistence with touch/gamepad; logs 'pc_game: ios motion: enabled=...' and 'sensor=available'; "
+                "Simulator logs 'sensor=unavailable reason=iOS Simulator has no motion sensors' without crashing."},
     {"id": "save-continue", "title": "Card save/continue across relaunch", "kind": "manual", "scenario": None,
      "details": "Create a save in-game, quit from the app switcher, relaunch and Continue from the card; verify "
                 "Documents/Mega Man Legends PC/card1.mcd (and .lock) survives relaunch and backup/import; check "
@@ -132,6 +137,15 @@ TOUCH_ROTARY_RE = re.compile(
     r"pc_game: ios touch: rotary camera=(\w+) gain=(\d+) threshold=(\d+) hysteresis=(\d+) deadzone=(\d+) "
     r"activation=(\d+) invert=(\d+) pulse_period=(\d+) pulse_duty=(\d+)")
 TOUCH_INJECT_RE = re.compile(r"pc_game: touch inject: frame=(\d+) (\w+) id=(\d+) x=([\d.]+) y=([\d.]+) mask=0x([0-9a-fA-F]+)")
+MOTION_RE = re.compile(
+    r"pc_game: ios motion: enabled=(\d+) mode=(\w+) camera_source=(\w+) tilt_sens=(\d+) tilt_full=(\d+) "
+    r"tilt_deadzone=(\d+) tilt_hysteresis=(\d+) invert_x=(\d+) invert_y=(\d+) smoothing_ms=(\d+) "
+    r"rotation_full=(\d+) camera_sens=(\d+) camera_threshold=(\d+) camera_hysteresis=(\d+) camera_pulse=(\d+) "
+    r"pulse_period=(\d+) pulse_duty=(\d+) recenter_on_start=(\d+) debug=(\d+) debug_interval=(\d+)")
+MOTION_GESTURES_RE = re.compile(
+    r"pc_game: ios motion: gestures hold_ms=(\d+) lift=(\w+)/(\d+)/(\d+)/(\d+) "
+    r"shake=(\w+)/(\d+)/(\d+)/(\d+) twist=(\w+)/(\d+)/(\d+) flick=(\w+)/(\d+)/(\d+)")
+MOTION_SENSOR_RE = re.compile(r"pc_game: ios motion: sensor=(\w+)(?:[ \t]+(.*))?$", re.M)
 AUDIO_WAV_RE = re.compile(r"pc_game: --audio-wav: (\d+) frames|pc_game: audio:")
 LIFECYCLE_RE = re.compile(r"pc_game: ios lifecycle: (\w+)")
 
@@ -139,7 +153,7 @@ LIFECYCLE_RE = re.compile(r"pc_game: ios lifecycle: (\w+)")
 def parse_startup_report(log):
     """Extract the structured startup/title/touch fields from a pc_game iOS log."""
     out = {"video": None, "gpu": None, "gpu_fallback": None, "title": False, "newgame_ruin": False,
-           "frames_reached": None, "touch": None, "touch_injects": [], "metal_health": None,
+           "frames_reached": None, "touch": None, "touch_injects": [], "motion": None, "metal_health": None,
            "lifecycle": [], "audio": False, "errors": []}
     m = VIDEO_RE.search(log)
     if m:
@@ -183,6 +197,35 @@ def parse_startup_report(log):
     for m in TOUCH_INJECT_RE.finditer(log):
         out["touch_injects"].append({"frame": int(m.group(1)), "phase": m.group(2), "id": int(m.group(3)),
                                      "x": float(m.group(4)), "y": float(m.group(5)), "mask": int(m.group(6), 16)})
+    mm = MOTION_RE.search(log)
+    if mm:
+        out["motion"] = {
+            "enabled": int(mm.group(1)), "mode": mm.group(2), "camera_source": mm.group(3),
+            "tilt_sensitivity": int(mm.group(4)), "tilt_full_scale": int(mm.group(5)),
+            "tilt_deadzone": int(mm.group(6)), "tilt_hysteresis": int(mm.group(7)),
+            "invert_x": int(mm.group(8)), "invert_y": int(mm.group(9)), "smoothing_ms": int(mm.group(10)),
+            "rotation_full_scale": int(mm.group(11)), "camera_sensitivity": int(mm.group(12)),
+            "camera_threshold": int(mm.group(13)), "camera_hysteresis": int(mm.group(14)),
+            "camera_pulse": int(mm.group(15)), "pulse_period": int(mm.group(16)), "pulse_duty": int(mm.group(17)),
+            "recenter_on_start": int(mm.group(18)), "debug": int(mm.group(19)), "debug_interval": int(mm.group(20)),
+        }
+        mg = MOTION_GESTURES_RE.search(log)
+        if mg:
+            out["motion"]["gestures"] = {
+                "hold_ms": int(mg.group(1)),
+                "lift": {"button": mg.group(2), "threshold": int(mg.group(3)),
+                         "confirm_frames": int(mg.group(4)), "cooldown_ms": int(mg.group(5))},
+                "shake": {"button": mg.group(6), "threshold": int(mg.group(7)),
+                          "window_ms": int(mg.group(8)), "cooldown_ms": int(mg.group(9))},
+                "twist": {"button": mg.group(10), "threshold": int(mg.group(11)), "cooldown_ms": int(mg.group(12))},
+                "flick": {"button": mg.group(13), "threshold": int(mg.group(14)), "cooldown_ms": int(mg.group(15))},
+            }
+        ms = MOTION_SENSOR_RE.search(log)
+        if ms:
+            detail = (ms.group(2) or "").strip()
+            out["motion"]["sensor"] = ms.group(1)
+            out["motion"]["sensor_detail"] = detail
+            out["motion"]["reason"] = detail[len("reason="):].strip() if detail.startswith("reason=") else ""
     out["lifecycle"] = LIFECYCLE_RE.findall(log)
     out["audio"] = "pc_game: ios audio: AVAudioSession" in log or "pc_game: audio: " in log
     for line in log.splitlines():
@@ -786,6 +829,7 @@ def run_device(args, report, out_dir):
         "disc-import": "device Files picker/import and three-finger replace are manual; no container path access",
         "touch": "device multi-touch/haptics/orientation checks are manual",
         "gamepad": "pair MFi/Xbox/DualSense in Settings -> Bluetooth and check logs",
+        "motion": "tilt/gesture physical tuning on device; Simulator must log unavailable without a crash",
         "save-continue": "save in-game, force quit and relaunch to Continue; check card1.mcd persists",
         "lifecycle": "background/foreground, lock/unlock, call/Siri interruption are manual on device",
         "audio": "speaker/headphones/route change/interruption are manual on device",

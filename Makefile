@@ -398,7 +398,7 @@ MAC_TEST_TESTS ?= tests/test_pc_build_macos.py tests/test_pc_macho_arena.py test
 	 tests/test_pc_presenter.py tests/test_pc_metal_macos.py \
 	 tests/test_pc_gpu_front.py tests/test_pc_gpu_metal.py tests/test_pc_gte_vertices.py \
 	 tests/test_pc_temporal.py tests/test_pc_flicker.py tests/test_pc_cap_policy.py tests/test_pc_log.py tests/test_pc_ios.py \
-	 tests/test_pc_ios_device.py tests/test_pc_ios_check.py
+	 tests/test_pc_ios_device.py tests/test_pc_ios_check.py tests/test_pc_motion.py
 IOS_METADATA ?= config/ps1_metadata.us.json
 IOS_APP_VERSION ?=
 IOS_APP_ARGS ?=

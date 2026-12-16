@@ -5,6 +5,7 @@
 #include "ps1ptr.h"
 #include "../game/user_config.h"
 #include "../runtime/touch_pad.h"
+#include "../runtime/motion_pad.h"
 #include "../gpu/presenter.h"
 #include "../gpu/display.h"
 #include "../gpu/temporal.h"
@@ -59,6 +60,9 @@ int pc_video_bind(int gamepad, u16 bit, const char *name);
 /* Convert the player config's [touch] keys into the validated pure-C touch settings (issues #29/#32), reusable by
  * a settings UI (#34). Safe on NULL (defaults). */
 PcTouchConfig pc_video_touch_config_from_user(const PcUserConfig *config);
+/* Convert the player config's [motion] keys into the validated pure-C motion settings (issue #33), reusable by a
+ * settings UI (#34). Safe on NULL (defaults, disabled). */
+PcMotionConfig pc_video_motion_config_from_user(const PcUserConfig *config);
 
 /* Handles the pending events: keyboard and gamepad to the pad core, a click on the window's close button, SDL_EVENT_QUIT or the Escape
  * key to the quit flag. Returns 1 once a quit was asked for (and from then on), else 0. */

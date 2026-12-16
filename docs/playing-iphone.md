@@ -228,6 +228,87 @@ validated settings are exposed through the pure-C `PcTouchConfig` API (`pc_touch
 | `rotary_pulse_period` | Integer 2–120 frames, default 8. Pulse mode period. |
 | `rotary_pulse_duty` | Integer 5–100 %, default 50. Pulse mode on-time within the period. |
 
+**Native motion controls (CoreMotion, issue #33):** off by default (`[motion] enabled=0`) so touch, controllers and
+existing behavior are unchanged until you opt in. Enable it by editing the `[motion]` section of
+`Documents/Mega Man Legends PC/config.ini` (Files app → Mega Man Legends → Mega Man Legends PC, or Finder/`devicectl`
+on a mounted device) **while the app is closed**, then relaunch. The app samples `CMDeviceMotion` at 60 Hz on a
+background queue (gravity, user acceleration, rotation rate), compensates for landscape left/right orientation,
+low-pass filters with `smoothing_ms`, subtracts a recentered neutral pose (captured on start with
+`recenter_on_start=1`), and maps the result to PS1 pad bits that are **ORed** with touch and controllers — motion never
+overrides a held touch/button, and a motion bit releases normally. All motion outputs are off when `enabled=0`; in
+`mode=off` gestures still work if you only want lift-to-jump.
+
+- **`mode=off|camera|move|both`:** `move` maps relative tilt roll/pitch to the 8-way d-pad arrows (with radial
+  deadzone/hysteresis, sensitivity, invert_x/invert_y); `camera` maps a camera source to L1/R1 (`roll` = tilt roll,
+  `twist` = rotation rate around the screen normal, `pitch_rate` = rotation rate around screen up; `camera_threshold` /
+  `camera_hysteresis` in percentage points of full scale, optional `camera_pulse` at period/duty frames); `both` runs
+  arrows and camera together; `off` disables tilt/rotation outputs (gestures only).
+- **Physical lift-to-jump (Cross by default):** rapid upward acceleration of the phone (projected onto world up from
+  gravity) above `lift_threshold` (hundredths of g, default `35` = 0.35 g) for `lift_confirm_frames` (2 at 60 Hz)
+  presses the configured `lift_button` (`cross` by default, any PS1 button or `none`) for `gesture_hold_ms` (90 ms),
+  then releases; `lift_cooldown_ms` (350 ms) prevents repeats. Rest and walking-like motion (~0.15 g) are below the
+  default threshold, and an above-threshold period must fall below half the threshold before it can re-arm. The
+  other gesture detectors are opt-in (`*_button=none` by default): `shake_button` fires on opposing acceleration
+  peaks above `shake_threshold` (0.60 g) within `shake_window_ms`; `twist_button` fires after `twist_threshold`
+  degrees of twist around the screen normal; `flick_button` fires on a fast tilt rotation above `flick_threshold`
+  deg/s. Each action has its own cooldown and can be mapped to any PS1 button (`cross`, `circle`, `square`,
+  `triangle`, `l1`, `r1`, `l2`, `r2`, `up/down/left/right`, `start`, `select`, `l3`, `r3`, `none`).
+- **Recenter / neutral pose:** `recenter_on_start=1` (default) captures the pose at launch as neutral; the game also
+  recenters on resume from background. To tune a new comfortable pose, either set the phone at that pose and relaunch
+  (or toggle `enabled=1` again on the next launch); the reusable `pc_motion_pad_recenter()` / `pc_ios_motion_recenter()`
+  API is exposed for the settings UI in issue #34. `invert_x`/`invert_y` flip the horizontal/vertical direction;
+  `smoothing_ms` (`0..500`, default 60; 0 = raw) sets the low-pass time constant.
+- **Diagnostics / tuning:** startup logs the resolved config and sensor status in `logs/ios-last.log`
+  (`pc_game: ios motion: enabled=... mode=...`, `pc_game: ios motion: gestures ...`, and
+  `pc_game: ios motion: sensor=available interval_ms=16 ...`; on a device without device motion, or the Simulator,
+  `sensor=unavailable reason=...` and the game keeps running with motion inert). Set `debug=1` (with `debug_interval`,
+  default 30 frames) to log raw screen-frame gravity/acceleration/rotation, calibrated tilt, lift and mask for tuning.
+  Haptics give the usual light tap when a motion button/direction or gesture first engages.
+- **Simulator / no-sensor fallback:** the Simulator has no motion sensors; CoreMotion is never started there and the
+  log records `sensor=unavailable reason=iOS Simulator has no motion sensors` with no crash. The desktop build parses
+  `[motion]` for config compatibility but never feeds the mapper (no sensor bridge); `MML_MOTION_FORCE=1` on desktop is
+  only a test hook for the pure-C path. `NSMotionUsageDescription` is in Info.plist.
+
+All `[motion]` keys (defaults tuned conservatively; edit while the app is closed, invalid values warn and use the
+default; the same validated settings are exposed through the pure-C `PcMotionConfig` API with
+`pc_motion_config_init/clamp/set_option`, `pc_motion_mode_name/parse`, `pc_motion_camera_source_name/parse`,
+`pc_motion_button_name/parse` for the issue #34 settings UI):
+
+| `[motion]` key | Values and default |
+|---|---|
+| `enabled` | `0` (default, off) or `1`. |
+| `mode` | `off` (default; gestures only), `camera`, `move`, or `both`. |
+| `camera_source` | `roll` (default; tilt roll), `twist` (rotation around screen normal), or `pitch_rate` (rotation around screen up). |
+| `tilt_sensitivity` | Integer 25–400 %, default 100. Scales tilt arrow/camera-roll deflection. |
+| `tilt_full_scale` | Integer 10–80 degrees, default 30. Tilt angle for full deflection. |
+| `tilt_deadzone` | Integer 0–45 degrees, default 8. Release threshold for movement. |
+| `tilt_hysteresis` | Integer 0–30 degrees, default 3. Extra tilt above `tilt_deadzone` needed to engage arrows. |
+| `invert_x` / `invert_y` | `0` (default) or `1`: flip horizontal (arrows and camera) / vertical tilt. |
+| `smoothing_ms` | Integer 0–500 ms, default 60. Low-pass time constant (0 = no smoothing). |
+| `rotation_full_scale` | Integer 20–720 deg/s, default 120. Rotation rate for full twist/pitch-rate deflection. |
+| `camera_sensitivity` | Integer 25–400 %, default 100. |
+| `camera_threshold` | Integer 5–100 % of full scale, default 35. Engages L1/R1. |
+| `camera_hysteresis` | Integer 0–50 percentage points below the threshold, default 10. Releases L1/R1. |
+| `camera_pulse` | `0` (default hold L1/R1) or `1` pulse at `camera_pulse_period` frames / `camera_pulse_duty` %. |
+| `camera_pulse_period` / `camera_pulse_duty` | Integer 2–120 frames (default 8) / 5–100 % (default 50). |
+| `recenter_on_start` | `0` or `1` (default 1). Capture neutral pose on launch/enable. |
+| `debug` / `debug_interval` | `0`/`1` (default 0) and frames 1–600 (default 30) for raw tuning logs. |
+| `gesture_hold_ms` | Integer 20–500 ms, default 90. How long a triggered gesture button is held. |
+| `lift_button` | PS1 button name, default `cross` (jump); `none` disables lift. |
+| `lift_threshold` | Integer 10–150 (hundredths of g), default 35 = 0.35 g upward acceleration. |
+| `lift_confirm_frames` | Integer 1–10 frames, default 2 consecutive frames above threshold. |
+| `lift_cooldown_ms` | Integer 50–2000 ms, default 350. |
+| `shake_button` | PS1 button name, default `none`. |
+| `shake_threshold` | Integer 10–150 (hundredths of g), default 60. |
+| `shake_window_ms` | Integer 30–1000 ms, default 180; opposing peak must arrive within it. |
+| `shake_cooldown_ms` | Integer 50–2000 ms, default 400. |
+| `twist_button` | PS1 button name, default `none`. |
+| `twist_threshold` | Integer 15–360 degrees accumulated twist, default 90. |
+| `twist_cooldown_ms` | Integer 50–2000 ms, default 400. |
+| `flick_button` | PS1 button name, default `none`. |
+| `flick_threshold` | Integer 30–720 deg/s tilt rotation rate, default 180. |
+| `flick_cooldown_ms` | Integer 50–2000 ms, default 300. |
+
 **Bluetooth controllers:** MFi, Xbox, DualSense/DualShock and other controllers supported by iOS's Game Controller
 framework work through SDL3's gamepad layer. Pair the controller in the iOS **Settings → Bluetooth** screen (or use
 the controller's pairing mode), then launch or return to the game; connected controllers are opened at startup and
@@ -268,6 +349,7 @@ overrides for smoke tests and local checks (pass them through `SIMCTL_CHILD_*` w
 | `MML_IOS_ARGS` | extra player arguments (an explicit `--cue`/`--chd` also bypasses onboarding) |
 | `MML_IOS_PRESENTER`, `MML_IOS_GPU_RENDERER`, `MML_IOS_UPSCALER`, `MML_IOS_UPSCALE_QUALITY`, `MML_IOS_SCALE`, `MML_IOS_CARD1`, `MML_IOS_CARD1_SCRATCH` | as in `docs/building-ios.md`; `MML_IOS_SCALE` is the window `--scale`, while the R1 GPU scale is `--gpu-scale N` in `MML_IOS_ARGS` or `gpu_scale=` in `config.ini` (0/unset uses the device default 2 on iPhone, 3 on iPad) |
 | `MML_TOUCH_INJECT` | test hook: comma/semicolon-separated `FRAME:down|move|up|cancel:FINGER_ID[:X:Y]` events at video-pump frames in normalized window coordinates, fed through the real SDL finger -> touch-pad mapping (`FRAME` starts at 0), including `layout=rotary` twist scripts and pulse frames. Logs `pc_game: touch inject: ... mask=0x...`; startup logs `pc_game: ios touch: rotary camera=... gain=... threshold=... hysteresis=... deadzone=... activation=... invert=... pulse_period=... pulse_duty=...`; on desktop it also forces the touch path on, and in the Simulator it drives touch-only runs without UI automation |
+| `MML_MOTION_FORCE` | desktop test hook: with `MML_MOTION_FORCE=1` the desktop window keeps an enabled `[motion]` config in `PcMotionPad` for direct pure-C/unit integration; there is no desktop CoreMotion bridge |
 
 `simctl` has no UI tap injection, so the Files picker itself is a manual step (tap **Import Disc Image…**, choose
 a file, confirm the game reaches the title). The import backend, config persistence, relaunch skip, replacement and
@@ -276,8 +358,8 @@ invalid-file rejection are checked programmatically with `MML_IOS_IMPORT_SOURCE`
 
 Known limitations: the Files picker needs a `.cue` and its `.bin` selected together (it does not browse a folder);
 a standalone `.bin` import assumes one `MODE2/2352` track; the in-game replacement menu appears in the current
-window on the next launch rather than restarting the running game; touch control settings are edited in `config.ini`
-(no in-game options screen yet). The original app icon/launch assets and device signing/packaging workflow are in
+window on the next launch rather than restarting the running game; touch and motion settings are edited in `config.ini`
+(no in-game options screen yet; issue #34 adds the native settings UI exposing all `[touch]`/`[motion]` tunables). The original app icon/launch assets and device signing/packaging workflow are in
 place; physical-device checks (R1/MetalFX/thermal/battery, real multi-touch and haptics, Bluetooth controllers,
 audio route/interruption, card save across relaunch) still need a real iPhone/iPad and are tracked in issue #30
 (use `tools/pc/ios_device_check.py` / `make ios-device-checklist` for the repeatable checklist and logs). The

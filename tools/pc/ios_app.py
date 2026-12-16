@@ -172,6 +172,7 @@ def make_info_plist(name, ident, version, min_version, platform):
         "CFBundleSupportedPlatforms": PLATFORMS[platform]["supported"],
         "CFBundleVersion": version,
         "LSRequiresIPhoneOS": True,
+        "NSMotionUsageDescription": "Tilt and motion gestures control movement, camera and actions in Mega Man Legends.",
         "MinimumOSVersion": min_version,
         "UIDeviceFamily": [1, 2],
         "UIRequiredDeviceCapabilities": ["arm64"],
@@ -457,6 +458,9 @@ def verify_bundle(bundle):
     if info.get("UIFileSharingEnabled") is not True or info.get("LSSupportsOpeningDocumentsInPlace") is not True:
         raise BuildError(f"{plist_path}: UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace must both be true "
                          f"(Files/Finder disc-image import)")
+    motion_desc = info.get("NSMotionUsageDescription")
+    if not isinstance(motion_desc, str) or not motion_desc.strip():
+        raise BuildError(f"{plist_path}: NSMotionUsageDescription missing (motion controls usage description)")
     min_version = info.get("MinimumOSVersion")
     if not isinstance(min_version, str):
         raise BuildError(f"{plist_path}: MinimumOSVersion missing")

@@ -51,6 +51,39 @@ struct PcVideo {
     PcVideoTiming timing;
 };
 
+#ifdef PC_IOS
+static void video_update_motion_input(PcVideo *v) {
+    PcMotionConfig mc;
+    PcMotionSnapshot snap;
+    PcMotionSample sample;
+
+    (void)v;
+    if (!pc_pad_sdl_motion_enabled()) {
+        return;
+    }
+    if (pc_ios_motion_take_recenter()) {
+        pc_pad_sdl_motion_recenter();
+    }
+    if (pc_ios_motion_latest(&sample)) {
+        pc_pad_sdl_motion_update(&sample, 1.0f / 60.0f);
+    } else {
+        pc_pad_sdl_motion_update(NULL, 1.0f / 60.0f);
+    }
+    if (pc_pad_sdl_motion_take_haptic_edge()) {
+        pc_ios_haptic_tap();
+    }
+    (void)pc_pad_sdl_motion_state(&mc, &snap);
+    if (mc.debug && snap.frame != 0 && (snap.frame % (uint32_t)mc.debug_interval) == 0) {
+        fprintf(stderr, "pc_game: ios motion: debug frame=%u g=%.3f,%.3f,%.3f accel=%.3f,%.3f,%.3f "
+                        "rot=%.2f,%.2f,%.2f tilt=%.1f,%.1f lift=%.2f cal=%d mask=0x%04x\n",
+                snap.frame, snap.gravity_x, snap.gravity_y, snap.gravity_z,
+                snap.accel_x, snap.accel_y, snap.accel_z,
+                snap.rotation_x, snap.rotation_y, snap.rotation_z,
+                snap.tilt_x_deg, snap.tilt_y_deg, snap.lift_g, snap.calibrated, (unsigned)snap.mask);
+    }
+}
+#endif
+
 static void set_err(char *err, size_t n, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 
 #ifdef PC_IOS
@@ -101,6 +134,57 @@ PcTouchConfig pc_video_touch_config_from_user(const PcUserConfig *config) {
     }
     pc_touch_config_clamp(&tc);
     return tc;
+}
+
+PcMotionConfig pc_video_motion_config_from_user(const PcUserConfig *config) {
+    PcMotionConfig mc;
+
+    pc_motion_config_init(&mc);
+    if (config != NULL) {
+        mc.enabled = config->motion_enabled;
+        mc.mode = pc_motion_mode_parse(config->motion_mode);
+        mc.camera_source = pc_motion_camera_source_parse(config->motion_camera_source);
+        mc.tilt_sensitivity = config->motion_tilt_sensitivity;
+        mc.tilt_full_scale = config->motion_tilt_full_scale;
+        mc.tilt_deadzone = config->motion_tilt_deadzone;
+        mc.tilt_hysteresis = config->motion_tilt_hysteresis;
+        mc.invert_x = config->motion_invert_x;
+        mc.invert_y = config->motion_invert_y;
+        mc.smoothing_ms = config->motion_smoothing_ms;
+        mc.rotation_full_scale = config->motion_rotation_full_scale;
+        mc.camera_sensitivity = config->motion_camera_sensitivity;
+        mc.camera_threshold = config->motion_camera_threshold;
+        mc.camera_hysteresis = config->motion_camera_hysteresis;
+        mc.camera_pulse = config->motion_camera_pulse;
+        mc.camera_pulse_period = config->motion_camera_pulse_period;
+        mc.camera_pulse_duty = config->motion_camera_pulse_duty;
+        mc.recenter_on_start = config->motion_recenter_on_start;
+        mc.debug = config->motion_debug;
+        mc.debug_interval = config->motion_debug_interval;
+        mc.gesture_hold_ms = config->motion_gesture_hold_ms;
+        {
+            int bit = pc_motion_button_parse(config->motion_lift_button);
+            mc.lift_button = bit > 0 ? bit : 0;
+            bit = pc_motion_button_parse(config->motion_shake_button);
+            mc.shake_button = bit > 0 ? bit : 0;
+            bit = pc_motion_button_parse(config->motion_twist_button);
+            mc.twist_button = bit > 0 ? bit : 0;
+            bit = pc_motion_button_parse(config->motion_flick_button);
+            mc.flick_button = bit > 0 ? bit : 0;
+        }
+        mc.lift_threshold = config->motion_lift_threshold;
+        mc.lift_confirm_frames = config->motion_lift_confirm_frames;
+        mc.lift_cooldown_ms = config->motion_lift_cooldown_ms;
+        mc.shake_threshold = config->motion_shake_threshold;
+        mc.shake_window_ms = config->motion_shake_window_ms;
+        mc.shake_cooldown_ms = config->motion_shake_cooldown_ms;
+        mc.twist_threshold = config->motion_twist_threshold;
+        mc.twist_cooldown_ms = config->motion_twist_cooldown_ms;
+        mc.flick_threshold = config->motion_flick_threshold;
+        mc.flick_cooldown_ms = config->motion_flick_cooldown_ms;
+    }
+    pc_motion_config_clamp(&mc);
+    return mc;
 }
 
 static void video_update_touch_viewport(PcVideo *v) {
@@ -468,6 +552,15 @@ PcVideo *pc_video_open_player_with_options(int scale, int pace, const PcUserConf
 #endif
         pc_pad_sdl_set_touch_config(&tc);
     }
+    {
+        PcMotionConfig mc = pc_video_motion_config_from_user(config);
+#ifndef PC_IOS
+        if (getenv("MML_MOTION_FORCE") == NULL) {
+            mc.enabled = 0;
+        }
+#endif
+        pc_pad_sdl_set_motion_config(&mc);
+    }
     if (pc_pad_sdl_init() != 0) {
         set_err(err, err_size, "the pad input could not start: %s", SDL_GetError());
 #ifdef __APPLE__
@@ -505,6 +598,26 @@ PcVideo *pc_video_open_player_with_options(int scale, int pace, const PcUserConf
                 pc_touch_camera_mode_name(tc.rotary_camera), tc.rotary_gain, tc.rotary_threshold,
                 tc.rotary_hysteresis, tc.rotary_deadzone, tc.rotary_activation, tc.rotary_invert,
                 tc.rotary_pulse_period, tc.rotary_pulse_duty);
+    }
+    {
+        PcMotionConfig mc = pc_video_motion_config_from_user(config);
+
+        fprintf(stderr, "pc_game: ios motion: enabled=%d mode=%s camera_source=%s tilt_sens=%d tilt_full=%d tilt_deadzone=%d tilt_hysteresis=%d invert_x=%d invert_y=%d smoothing_ms=%d rotation_full=%d camera_sens=%d camera_threshold=%d camera_hysteresis=%d camera_pulse=%d pulse_period=%d pulse_duty=%d recenter_on_start=%d debug=%d debug_interval=%d\n",
+                mc.enabled, pc_motion_mode_name(mc.mode), pc_motion_camera_source_name(mc.camera_source),
+                mc.tilt_sensitivity, mc.tilt_full_scale, mc.tilt_deadzone, mc.tilt_hysteresis,
+                mc.invert_x, mc.invert_y, mc.smoothing_ms, mc.rotation_full_scale, mc.camera_sensitivity,
+                mc.camera_threshold, mc.camera_hysteresis, mc.camera_pulse, mc.camera_pulse_period,
+                mc.camera_pulse_duty, mc.recenter_on_start, mc.debug, mc.debug_interval);
+        fprintf(stderr, "pc_game: ios motion: gestures hold_ms=%d lift=%s/%d/%d/%d shake=%s/%d/%d/%d twist=%s/%d/%d flick=%s/%d/%d\n",
+                mc.gesture_hold_ms, pc_motion_button_name(mc.lift_button), mc.lift_threshold,
+                mc.lift_confirm_frames, mc.lift_cooldown_ms, pc_motion_button_name(mc.shake_button),
+                mc.shake_threshold, mc.shake_window_ms, mc.shake_cooldown_ms,
+                pc_motion_button_name(mc.twist_button), mc.twist_threshold, mc.twist_cooldown_ms,
+                pc_motion_button_name(mc.flick_button), mc.flick_threshold, mc.flick_cooldown_ms);
+        if (!mc.enabled) {
+            fprintf(stderr, "pc_game: ios motion: sensor=disabled reason=motion is disabled\n");
+        }
+        (void)pc_ios_motion_start(&mc);
     }
     if (!v->lifecycle_watch) {
         if (SDL_AddEventWatch(video_lifecycle_watch, v)) {
@@ -773,6 +886,9 @@ int pc_video_pump(PcVideo *v) {
         }
     }
     video_update_touch_input(v);
+#ifdef PC_IOS
+    video_update_motion_input(v);
+#endif
 #ifdef __APPLE__
     if (v->metal != NULL && !v->suspended) {
         int pw = 0, ph = 0;
@@ -894,6 +1010,7 @@ void pc_video_lifecycle_pause(PcVideo *v) {
     v->suspended = 1;
     pc_pad_sdl_release_all();
 #ifdef PC_IOS
+    pc_ios_motion_set_active(0);
     pc_ios_touch_overlay_refresh();
 #endif
 #ifdef __APPLE__
@@ -906,6 +1023,8 @@ void pc_video_lifecycle_resume(PcVideo *v) {
     v->suspended = 0;
     pc_pad_sdl_release_all();
 #ifdef PC_IOS
+    pc_ios_motion_set_active(1);
+    pc_pad_sdl_motion_recenter();
     video_update_touch_viewport(v);
     pc_ios_touch_overlay_refresh();
 #endif
@@ -994,6 +1113,7 @@ void pc_video_close(PcVideo *v) {
     }
 #endif
 #ifdef PC_IOS
+    pc_ios_motion_stop();
     pc_ios_touch_overlay_remove();
 #endif
     if (v->pad) {

@@ -5,6 +5,7 @@
 #if defined(PC_IOS) && TARGET_OS_IPHONE
 
 #import <AVFoundation/AVFoundation.h>
+#import <CoreMotion/CoreMotion.h>
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -400,6 +401,240 @@ const char *pc_ios_audio_session_category(void) {
         snprintf(category, sizeof(category), "%s", text != NULL ? text : "");
     }
     return category;
+}
+
+/* ---- Native CoreMotion bridge (issue #33) ---- */
+
+static CMMotionManager *motion_manager;
+#if !TARGET_OS_SIMULATOR
+static NSOperationQueue *motion_queue;
+#endif
+static pthread_mutex_t motion_lock = PTHREAD_MUTEX_INITIALIZER;
+static PcMotionSample motion_latest;
+static int motion_has_sample;
+static int motion_configured;
+static int motion_started;
+static int motion_sensor_active;
+static int motion_available;
+#if !TARGET_OS_SIMULATOR
+static int motion_error_logged;
+#endif
+static int motion_recenter_requested;
+static char motion_reason[128] = "not started";
+
+static int pc_ios_interface_orientation(void) {
+    int orientation = PC_MOTION_ORIENTATION_LANDSCAPE_LEFT;
+
+    if ([NSThread isMainThread]) {
+        @autoreleasepool {
+            for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+                if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+                UIWindowScene *window_scene = (UIWindowScene *)scene;
+                switch (window_scene.interfaceOrientation) {
+                case UIInterfaceOrientationLandscapeLeft:
+                    orientation = PC_MOTION_ORIENTATION_LANDSCAPE_LEFT;
+                    break;
+                case UIInterfaceOrientationLandscapeRight:
+                    orientation = PC_MOTION_ORIENTATION_LANDSCAPE_RIGHT;
+                    break;
+                case UIInterfaceOrientationPortrait:
+                    orientation = PC_MOTION_ORIENTATION_PORTRAIT;
+                    break;
+                case UIInterfaceOrientationPortraitUpsideDown:
+                    orientation = PC_MOTION_ORIENTATION_PORTRAIT_UPSIDE_DOWN;
+                    break;
+                default:
+                    break;
+                }
+                break;
+            }
+        }
+    }
+    return orientation;
+}
+
+static void motion_set_reason(const char *reason) {
+    snprintf(motion_reason, sizeof(motion_reason), "%s", reason != NULL ? reason : "");
+}
+
+static void motion_clear_sample(void) {
+    pthread_mutex_lock(&motion_lock);
+    memset(&motion_latest, 0, sizeof(motion_latest));
+    motion_has_sample = 0;
+    pthread_mutex_unlock(&motion_lock);
+}
+
+static int motion_start_sensor(void) {
+    @autoreleasepool {
+        if (motion_started && motion_sensor_active) {
+            return 0;
+        }
+        if (!motion_configured) {
+            motion_set_reason("motion is disabled");
+            return -1;
+        }
+#if TARGET_OS_SIMULATOR
+        motion_available = 0;
+        motion_set_reason("iOS Simulator has no motion sensors");
+        fprintf(stderr, "pc_game: ios motion: sensor=unavailable reason=%s\n", motion_reason);
+        return -1;
+#else
+        if (motion_manager == nil) {
+            motion_manager = [[CMMotionManager alloc] init];
+        }
+        if (![motion_manager isDeviceMotionAvailable]) {
+            motion_available = 0;
+            motion_set_reason("device motion is not available on this device");
+            fprintf(stderr, "pc_game: ios motion: sensor=unavailable reason=%s\n", motion_reason);
+            return -1;
+        }
+        if (motion_queue == nil) {
+            motion_queue = [[NSOperationQueue alloc] init];
+            motion_queue.name = @"pc_motion";
+            motion_queue.maxConcurrentOperationCount = 1;
+        }
+        motion_clear_sample();
+        motion_error_logged = 0;
+        motion_manager.deviceMotionUpdateInterval = 1.0 / 60.0;
+        {
+            CMAttitudeReferenceFrame frames = [CMMotionManager availableAttitudeReferenceFrames];
+            CMDeviceMotionHandler handler = ^(CMDeviceMotion *motion, NSError *error) {
+                if (error != nil || motion == nil) {
+                    if (!motion_error_logged) {
+                        motion_error_logged = 1;
+                        fprintf(stderr, "pc_game: ios motion: update error: %s\n",
+                                error != nil && [error localizedDescription] != nil
+                                    ? [[error localizedDescription] UTF8String] : "no motion data");
+                    }
+                    return;
+                }
+                pthread_mutex_lock(&motion_lock);
+                motion_latest.gravity_x = (float)motion.gravity.x;
+                motion_latest.gravity_y = (float)motion.gravity.y;
+                motion_latest.gravity_z = (float)motion.gravity.z;
+                motion_latest.accel_x = (float)motion.userAcceleration.x;
+                motion_latest.accel_y = (float)motion.userAcceleration.y;
+                motion_latest.accel_z = (float)motion.userAcceleration.z;
+                motion_latest.rotation_x = (float)motion.rotationRate.x;
+                motion_latest.rotation_y = (float)motion.rotationRate.y;
+                motion_latest.rotation_z = (float)motion.rotationRate.z;
+                motion_latest.orientation = PC_MOTION_ORIENTATION_LANDSCAPE_LEFT;
+                motion_latest.valid = 1;
+                motion_has_sample = 1;
+                pthread_mutex_unlock(&motion_lock);
+            };
+            if ((frames & CMAttitudeReferenceFrameXArbitraryZVertical) != 0) {
+                [motion_manager startDeviceMotionUpdatesUsingReferenceFrame:CMAttitudeReferenceFrameXArbitraryZVertical
+                                                                    toQueue:motion_queue
+                                                                withHandler:handler];
+            } else {
+                [motion_manager startDeviceMotionUpdatesToQueue:motion_queue withHandler:handler];
+            }
+        }
+        if (![motion_manager isDeviceMotionActive]) {
+            motion_available = 0;
+            motion_set_reason("CoreMotion did not start device motion updates");
+            fprintf(stderr, "pc_game: ios motion: sensor=unavailable reason=%s\n", motion_reason);
+            return -1;
+        }
+        motion_available = 1;
+        motion_started = 1;
+        motion_sensor_active = 1;
+        motion_set_reason("active");
+        fprintf(stderr, "pc_game: ios motion: sensor=available interval_ms=16 queue=pc_motion\n");
+        return 0;
+#endif
+    }
+}
+
+static void motion_stop_sensor(void) {
+    @autoreleasepool {
+        if (motion_manager != nil && [motion_manager isDeviceMotionActive]) {
+            [motion_manager stopDeviceMotionUpdates];
+        }
+        motion_sensor_active = 0;
+        motion_clear_sample();
+        if (motion_configured) {
+            motion_set_reason("paused");
+        } else {
+            motion_set_reason("stopped");
+        }
+    }
+}
+
+int pc_ios_motion_start(const PcMotionConfig *config) {
+    motion_configured = config != NULL && config->enabled;
+    if (!motion_configured) {
+        motion_stop_sensor();
+        motion_set_reason("motion is disabled");
+        return -1;
+    }
+    return motion_start_sensor();
+}
+
+void pc_ios_motion_stop(void) {
+    motion_configured = 0;
+    motion_stop_sensor();
+    motion_available = 0;
+    motion_set_reason("stopped");
+}
+
+void pc_ios_motion_set_active(int active) {
+    if (!motion_configured) {
+        return;
+    }
+    if (active) {
+        if (!motion_sensor_active) {
+            (void)motion_start_sensor();
+        }
+    } else if (motion_sensor_active) {
+        @autoreleasepool {
+            if (motion_manager != nil && [motion_manager isDeviceMotionActive]) {
+                [motion_manager stopDeviceMotionUpdates];
+            }
+        }
+        motion_sensor_active = 0;
+        motion_clear_sample();
+        motion_set_reason("paused");
+        fprintf(stderr, "pc_game: ios motion: active=0 reason=pause\n");
+    }
+}
+
+int pc_ios_motion_latest(PcMotionSample *out) {
+    int have;
+    PcMotionSample sample;
+
+    if (out == NULL) {
+        return 0;
+    }
+    pthread_mutex_lock(&motion_lock);
+    have = motion_has_sample;
+    sample = motion_latest;
+    pthread_mutex_unlock(&motion_lock);
+    if (!have) {
+        memset(out, 0, sizeof(*out));
+        return 0;
+    }
+    sample.orientation = pc_ios_interface_orientation();
+    sample.valid = 1;
+    *out = sample;
+    return 1;
+}
+
+void pc_ios_motion_recenter(void) {
+    __atomic_store_n(&motion_recenter_requested, 1, __ATOMIC_RELEASE);
+}
+
+int pc_ios_motion_take_recenter(void) {
+    return __atomic_exchange_n(&motion_recenter_requested, 0, __ATOMIC_ACQ_REL) != 0;
+}
+
+int pc_ios_motion_available(void) {
+    return motion_available;
+}
+
+const char *pc_ios_motion_status_reason(void) {
+    return motion_reason;
 }
 
 /* ---- Disc image import and first-run onboarding (issue #27) ---- */

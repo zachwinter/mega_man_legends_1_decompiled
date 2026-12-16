@@ -4,6 +4,7 @@
 #include "pad.h"
 #include "pad_defaults.h"
 #include "../runtime/touch_pad.h"
+#include "../runtime/motion_pad.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -76,6 +77,18 @@ void pc_pad_sdl_touch_tick(void);
  * malformed script. */
 int pc_pad_sdl_touch_script_load(const char *spec);
 void pc_pad_sdl_touch_script_tick(void);
+
+/* Native motion controls (issue #33): the pure-C mapper in motion_pad.h is fed calibrated CoreMotion samples by
+ * video.c on iOS (or directly by tests) and its mask is ORed with keyboard, gamepad and touch. Disabled by default.
+ * pc_pad_sdl_motion_update advances one pump/frame with sample (NULL/invalid clears held motion outputs); recenter
+ * captures a new neutral pose; the haptic edge reports a newly engaged motion button/camera direction. */
+void pc_pad_sdl_set_motion_config(const PcMotionConfig *config);
+void pc_pad_sdl_motion_recenter(void);
+void pc_pad_sdl_motion_release_all(void);
+uint16_t pc_pad_sdl_motion_update(const PcMotionSample *sample, float dt);
+int pc_pad_sdl_motion_enabled(void);
+int pc_pad_sdl_motion_state(PcMotionConfig *config, PcMotionSnapshot *snapshot);
+int pc_pad_sdl_motion_take_haptic_edge(void);
 
 #ifdef __cplusplus
 }
