@@ -10,8 +10,9 @@
  * nothing is preempted. The game's threads are cooperative (a task runs until it calls ChangeTh back to the scheduler), which is
  * all this has to model.
  *
- * The first backend is POSIX ucontext (src/pc/runtime/coro.c, the section "ucontext backend": the only code that knows about it);
- * a Windows fiber backend later replaces that section, not the API. Under ASan the switches carry the fiber annotations.
+ * The backends live in src/pc/runtime/coro.c (the only code that knows the mechanism): POSIX ucontext on desktop, a hand-written
+ * arm64 switch on iOS (ucontext is not reliable on arm64e devices), and a hand-written x86-64 switch on Windows. Under ASan the
+ * switches carry the fiber annotations.
  *
  * pc_coro_main() is the coroutine of the host thread (the PS1 main thread); it needs no creation and cannot be destroyed. A
  * coroutine's entry is never called with arguments and must not return: a return is a loud failure (a kernel thread that returns

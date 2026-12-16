@@ -2,6 +2,7 @@
 switches; the missing-function section bounds and weak archive stubs; the PS1_ENTRY_ALIAS Mach-O fallback; and a clean clang compile
 of the runtime and core PC sources. Small synthetic C only (no game data, docs/legal.md). Skipped on non-Darwin hosts."""
 import os
+import platform
 import re
 import shutil
 import signal
@@ -171,6 +172,24 @@ def test_coroutine_switch_guard_page_and_asan(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert r.stdout == "coro ok\n"
     assert "AddressSanitizer" not in r.stderr and "ERROR:" not in r.stderr
+
+
+@pytest.mark.skipif(platform.machine() != "arm64", reason="iOS arm64 coroutine backend runs on an arm64 host")
+def test_ios_arm64_coroutine_backend_fixture(tmp_path):
+    """The iOS arm64 hand-written switch (PC_IOS picks it instead of ucontext) on the host's arm64 CPU: guard page, destroy
+    of the running coroutine, release hook and the new sanity check with the same fixture as the desktop backend."""
+    if CLANG is None:
+        pytest.skip("no clang")
+    src = tmp_path / "coro_fixture.c"
+    src.write_text(CORO_FIXTURE)
+    exe = tmp_path / "coro_fixture_ios"
+    r = run([CLANG, *DARWIN_FLAGS, "-DPC_IOS", str(src), "src/pc/runtime/coro.c", "src/pc/runtime/pc_log.c",
+             "-o", str(exe)])
+    assert r.returncode == 0, r.stderr
+    r = run([str(exe)], env={**os.environ, "MML_LOG": "warn"})
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert r.stdout == "coro ok\n"
+    assert r.stderr == ""
 
 
 STUBS_C = r'''
