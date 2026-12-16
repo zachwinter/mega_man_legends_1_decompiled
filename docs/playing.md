@@ -74,6 +74,14 @@ the page area scrolls.
 - **Memory cards** sets card 1's path and optionally enables card 2 with its own path.
   Relative paths are resolved beside the config file.
 - **Advanced** selects an SDL renderer and can skip the launcher on later starts.
+- **Generic settings pages** appended to the sidebar from the shared option registry (`src/pc/game/settings_registry.{c,h}`,
+  the same metadata/defaults/validators the iOS Settings panel uses): **Controls / Touch**, **Motion / Gestures**,
+  **Display / Renderer** (presenter, GPU renderer/scale, upscaler/quality, flicker fix and the rest of `[display]`),
+  **Audio options** (volume, mute, audio latency) and **Disc / About** (skip launcher and the replace-disc action).
+  They auto-render a widget per option kind (checkbox, slider/stepper, enum combo, action button) with help text,
+  default/reset buttons (**Reset section**, **Reset all settings**) and a **(restart)** badge for options that only
+  take effect on the next launch. Changes are kept in memory and saved to `config.ini` when you press **Start**, as
+  with the other pages. All `[touch]`/`[motion]` CLI/INI options are also listed in the config table below.
 
 Use Tab and Enter or the gamepad's directional pad and confirm button to navigate. For a
 native file picker, close the picker first to return to the launcher. Quit, Escape and the

@@ -116,6 +116,13 @@ int pc_user_config_parse(FILE *file, const char *path, PcUserConfig *config);
 int pc_user_config_load(const char *path, PcUserConfig *config, int *created, char *err, size_t size);
 /* Save changed values atomically and preserve the rest of the file. Returns -1 with a message on failure. */
 int pc_user_config_save(const char *path, const PcUserConfig *config, char *err, size_t size);
+/* Reusable single-option API for the settings UI/tests (issue #34): sections/keys are the config.ini names.
+ * get returns the canonical INI text (0, or -1 for an unknown key/invalid stored value). set validates through the
+ * same parser/validator as config.ini and leaves config unchanged on an unknown key or invalid value (0, or -1).
+ * reset writes the default from pc_user_config_init for that key. */
+int pc_user_config_get_option(const PcUserConfig *config, const char *section, const char *key, char *out, size_t size);
+int pc_user_config_set_option(PcUserConfig *config, const char *section, const char *key, const char *value);
+int pc_user_config_reset_option(PcUserConfig *config, const char *section, const char *key);
 /* Add an absolute path on success; an empty or unresolvable path leaves the list alone. */
 void pc_user_config_add_recent(PcUserConfig *config, const char *disc);
 /* Check a disc read-only against the US executable fingerprint. No SDL or game state. */

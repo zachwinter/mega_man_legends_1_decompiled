@@ -196,6 +196,8 @@
  * SDL_RunApp()/UIApplicationMain (SDL3 README-ios.md). Only the iOS build defines PC_IOS. */
 #include <SDL3/SDL_main.h>
 #include "../sdl/ios_runtime.h"
+#include "../sdl/pad_sdl.h"
+#include "settings_registry.h"
 #endif
 
 #define EXE_NAME "ROCK_NEO.EXE"
@@ -296,6 +298,89 @@ static PcRamhash *ramhash;
 static PcFrontend *frontend;
 static u32 frame_limit;                  /* --frames, 0 = none */
 static PcAudioOut *audio;                /* the sound output (--audio-wav, the device of --window), NULL = none */
+#ifdef PC_IOS
+static PcUserConfig *ios_settings_config;
+static const char *ios_settings_config_path;
+
+static int ios_settings_apply_touch(void *user, const PcTouchConfig *tc) {
+    (void)user;
+    pc_pad_sdl_set_touch_config(tc);
+    fprintf(stderr, "pc_game: ios settings: live apply touch enabled=%d layout=%s opacity=%d scale=%d deadzone=%d\n",
+            tc->enabled, pc_touch_layout_name(tc->layout), tc->opacity, tc->scale, tc->deadzone);
+    return 0;
+}
+
+static int ios_settings_apply_motion(void *user, const PcMotionConfig *mc) {
+    (void)user;
+    pc_pad_sdl_set_motion_config(mc);
+    if (pc_ios_settings_is_open()) {
+        pc_ios_motion_set_config(mc);
+    } else {
+        (void)pc_ios_motion_start(mc);
+        if (mc->enabled) pc_ios_motion_set_active(1);
+    }
+    fprintf(stderr, "pc_game: ios settings: live apply motion enabled=%d mode=%s lift_button=%s threshold=%d\n",
+            mc->enabled, pc_motion_mode_name(mc->mode), pc_motion_button_name(mc->lift_button), mc->lift_threshold);
+    return 0;
+}
+
+static int ios_settings_apply_audio(void *user, int volume, int mute) {
+    float gain = mute ? 0.0f : (float)volume / 100.0f;
+    int rc = pc_audio_set_gain(audio, gain);
+    (void)user;
+    fprintf(stderr, "pc_game: ios settings: live apply audio volume=%d mute=%d gain=%.2f rc=%d\n", volume, mute,
+            (double)gain, rc);
+    return rc;
+}
+
+static void ios_settings_pause(void *user) {
+    (void)user;
+    pc_frontend_settings_pause(frontend, 1);
+}
+
+static void ios_settings_resume(void *user) {
+    (void)user;
+    pc_frontend_settings_pause(frontend, 0);
+}
+
+static int ios_settings_apply(void *user, int index) {
+    PcSettingsApplyOps ops = {NULL, ios_settings_apply_touch, ios_settings_apply_motion, ios_settings_apply_audio};
+    PcSettingsApplyResult result;
+    const PcSettingDescriptor *desc = pc_settings_at(index);
+    int rc = pc_settings_apply(user != NULL ? (const PcUserConfig *)user : ios_settings_config, index, &ops, &result);
+
+    if (desc != NULL) {
+        char value[128] = "";
+        (void)pc_settings_get(user != NULL ? (const PcUserConfig *)user : ios_settings_config, index, value, sizeof(value));
+        fprintf(stderr, "pc_game: ios settings: apply %s.%s=%s live=%d restart=%d rc=%d\n",
+                desc->ini_section, desc->key, value, result.applied, result.restart_required, rc);
+    }
+    return rc;
+}
+
+static int ios_settings_save(void *user) {
+    char err[256];
+    int rc;
+
+    if (user == NULL || ios_settings_config_path == NULL) return -1;
+    err[0] = 0;
+    rc = pc_settings_save(ios_settings_config_path, (const PcUserConfig *)user, err, sizeof(err));
+    if (rc != 0) fprintf(stderr, "pc_game: ios settings: save error: %s\n", err[0] ? err : "unknown");
+    return rc;
+}
+
+static void ios_settings_recenter(void *user) {
+    (void)user;
+    pc_ios_motion_recenter();
+    pc_pad_sdl_motion_recenter();
+    fprintf(stderr, "pc_game: ios settings: recenter motion requested\n");
+}
+
+static void ios_settings_replace_disc(void *user) {
+    (void)user;
+    pc_ios_show_replace_menu();
+}
+#endif
 
 static void report_spu_snaps(void) {
     fprintf(stderr, "pc_game: --spu-snaps: %d written%s\n", pc_spu_snap_written(), pc_spu_snap_failed() ? ", stopped by a write error" : "");
@@ -1843,6 +1928,21 @@ int main(int argc, char **argv) {
         }
         exit_if_done();
     }
+#ifdef PC_IOS
+    if (frontend != NULL) {
+        PcIosSettingsHost host;
+        ios_settings_config = &user_config;
+        ios_settings_config_path = user_paths.config;
+        host.user = &user_config;
+        host.pause = ios_settings_pause;
+        host.resume = ios_settings_resume;
+        host.apply = ios_settings_apply;
+        host.save = ios_settings_save;
+        host.recenter_motion = ios_settings_recenter;
+        host.replace_disc = ios_settings_replace_disc;
+        pc_ios_settings_attach(&user_config, user_paths.config, &host);
+    }
+#endif
     Game_run_frame_loop();
     return 0;
 }

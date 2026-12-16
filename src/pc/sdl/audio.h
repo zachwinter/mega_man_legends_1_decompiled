@@ -133,6 +133,9 @@ void pc_audio_test_pause(PcAudioOut *out, int paused);
  * data and resets the rate control; resuming clears stale data and unpauses the stream. Safe on the null/test
  * outputs too (the ring is cleared); idempotent. */
 void pc_audio_set_suspended(PcAudioOut *out, int suspended);
+/* Live gain change on the device stream (iOS settings volume/mute, issue #34): 1.0 is full volume, 0.0 silent.
+ * Safe on the null/WAV sinks (no device stream: no-op); returns 0 or -1 with SDL's error. */
+int pc_audio_set_gain(PcAudioOut *out, float gain);
 PcAudioOut *pc_audio_test_open_ring(void);
 u32 pc_audio_test_drain(PcAudioOut *out, s16 *lr, u32 max);
 PcAudioOut *pc_audio_test_open_drc(u32 target_frames);

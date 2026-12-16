@@ -1484,7 +1484,7 @@ LAUNCHER_IMGUI = ("tools/imgui/imgui", "tools/imgui/imgui_draw", "tools/imgui/im
                   "tools/imgui/backends/imgui_impl_sdl3", "tools/imgui/backends/imgui_impl_sdlrenderer3")
 LAUNCHER_TREE = [*TREE, "src/pc/launcher/launcher.cpp", "src/pc/launcher/demo.cpp",
                  "src/pc/launcher/desktop_install.cpp", "src/pc/launcher/desktop_entry.cpp",
-                 "src/pc/game/user_config.c", "src/pc/game/user_paths.c"]
+                 "src/pc/game/user_config.c", "src/pc/game/user_paths.c", "src/pc/game/settings_registry.c"]
 
 
 def test_darwin_launcher_builds_imgui_with_clang_and_skips_desktop_install(tmp_path):

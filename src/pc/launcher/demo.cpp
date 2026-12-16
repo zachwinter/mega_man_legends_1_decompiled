@@ -362,6 +362,7 @@ int run_smoke(const fs::path &directory)
     const Case cases[] = {
         {"all-pages", PC_LAUNCHER_START, true}, {"browse-start", PC_LAUNCHER_START},
         {"keyboard", PC_LAUNCHER_START}, {"gamepad", PC_LAUNCHER_START},
+        {"settings-pages", PC_LAUNCHER_START},
         {"bad-disc", PC_LAUNCHER_QUIT}, {"quit", PC_LAUNCHER_QUIT},
         {"escape", PC_LAUNCHER_QUIT}, {"pending-dialog", PC_LAUNCHER_QUIT},
         {"pending-dialog-quit", PC_LAUNCHER_QUIT},
@@ -374,7 +375,8 @@ int run_smoke(const fs::path &directory)
         const std::string initial_disc = needs_picker ? "" : (invalid_disc ? bad : disc).string();
         const std::string initial = "# settings kept verbatim\n[game]\nscale=999\n[audio]\nvolume=36\n"
                                     "[keyboard]\nstart=Return\n[gamepad]\nstart=south\n"
-                                    "[game]\ndisc=" + initial_disc + "\n";
+                                    + std::string(mode == "settings-pages" ? "[touch]\nopacity=80\n" : "")
+                                    + "[game]\ndisc=" + initial_disc + "\n";
         if (!(std::ofstream(config_path, std::ios::binary) << initial) ||
             !set_environment("MML_LAUNCHER_TEST", test.script) ||
             !set_environment("MML_LAUNCHER_FALLBACK", test.fallback ? "1" : "0") ||
@@ -414,6 +416,16 @@ int run_smoke(const fs::path &directory)
         }
         if (!test_identity())
             return 1;
+        if (mode == "settings-pages") {
+            const std::string bytes = contents(config_path);
+            PcUserConfig saved;
+            if (pc_user_config_load(config_path.c_str(), &saved, nullptr, err, sizeof(err)) != 0 ||
+                saved.touch_opacity != 55 || saved.touch_enabled != 0 || !saved.motion_enabled ||
+                bytes.find("# settings kept verbatim\n") != 0) {
+                std::fprintf(stderr, "pc-launcher-demo: generic settings pages failed: %s\n%s\n", err, bytes.c_str());
+                return 1;
+            }
+        }
         if (mode == "all-pages") {
             // Reset all cleared the saved START bindings (Return, south): their buttons show the defaults.
             if (!label_is(config, 0, 0, "K") || !label_is(config, 3, 0, "Return") || !label_is(config, 3, 1, "start"))
@@ -436,9 +448,9 @@ int run_smoke(const fs::path &directory)
         }
     }
 #if defined(__APPLE__)
-    std::puts("pc-launcher-demo: PASS (pages, config, disc gating, picker, entry, capture, binding labels, icon, desktop icon, app name, banner, keyboard, gamepad and Quit)");
+    std::puts("pc-launcher-demo: PASS (pages, generic settings pages, config, disc gating, picker, entry, capture, binding labels, icon, desktop icon, app name, banner, keyboard, gamepad and Quit)");
 #else
-    std::puts("pc-launcher-demo: PASS (pages, config, disc gating, picker, entry, capture, binding labels, icon, desktop icon, file icon, app name, banner, keyboard, gamepad and Quit)");
+    std::puts("pc-launcher-demo: PASS (pages, generic settings pages, config, disc gating, picker, entry, capture, binding labels, icon, desktop icon, file icon, app name, banner, keyboard, gamepad and Quit)");
 #endif
     return 0;
 }

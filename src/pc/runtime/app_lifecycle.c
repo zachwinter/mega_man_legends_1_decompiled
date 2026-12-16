@@ -13,18 +13,20 @@ enum {
 
 static int state = STATE_ACTIVE;
 static int audio_interrupted;
+static int ui_paused;
 static int last_should_resume;
 static uint32_t low_memory_count;
 static PcLifecycleWaitFn wait_fn;
 static void *wait_user;
 
 static int paused_now(void) {
-    return state != STATE_ACTIVE || audio_interrupted;
+    return state != STATE_ACTIVE || audio_interrupted || ui_paused;
 }
 
 void pc_lifecycle_reset(void) {
     state = STATE_ACTIVE;
     audio_interrupted = 0;
+    ui_paused = 0;
     last_should_resume = 0;
     low_memory_count = 0;
 }
@@ -42,6 +44,23 @@ const char *pc_lifecycle_state_name(void) {
 
 int pc_lifecycle_paused(void) {
     return paused_now();
+}
+
+int pc_lifecycle_ui_paused(void) {
+    return ui_paused;
+}
+
+uint32_t pc_lifecycle_set_ui_paused(int paused) {
+    int was_paused, now_paused;
+    int on = paused != 0;
+
+    if (ui_paused == on) return 0;
+    was_paused = paused_now();
+    ui_paused = on;
+    now_paused = paused_now();
+    if (!was_paused && now_paused) return PC_LIFECYCLE_ACTION_PAUSE;
+    if (was_paused && !now_paused) return PC_LIFECYCLE_ACTION_RESUME;
+    return 0;
 }
 
 uint32_t pc_lifecycle_low_memory_count(void) {

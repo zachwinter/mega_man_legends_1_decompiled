@@ -1608,7 +1608,7 @@ def _generate_single(root, build_dir, flags_of, elf, out, sanitize=False, repo_r
             demo = launcher_object(f"{launcher}/demo", f"{launcher}/demo", OWN_WARN)
             demo_libs = [libimgui, libpcsdl, libpcrt]
             notice = edge(f"{b}/LICENSE.imgui.txt", "copy_notice", f"{imgui}/LICENSE.txt")
-            config_objects = [f"{b}/obj/src/pc/game/{name}.o" for name in ("user_config", "user_paths")]
+            config_objects = [f"{b}/obj/src/pc/game/{name}.o" for name in ("user_config", "user_paths", "settings_registry")]
             progs.append(edge(f"{b}/pc_launcher_demo", "launcher_link", [demo, launcher_test, *desktop_objects, banner_object, *config_objects],
                               implicit=[*demo_libs, *([arena_obj] if arena_obj else []), *sdl_stamp], order_only=notice,
                               variables={"libs": " ".join(demo_libs)}))

@@ -706,6 +706,15 @@ void pc_audio_set_suspended(PcAudioOut *out, int suspended) {
     }
 }
 
+int pc_audio_set_gain(PcAudioOut *out, float gain) {
+    if (out == NULL || out->stream == NULL) {
+        return 0;
+    }
+    if (gain < 0.0f) gain = 0.0f;
+    if (gain > 1.0f) gain = 1.0f;
+    return SDL_SetAudioStreamGain(out->stream, gain) ? 0 : -1;
+}
+
 PcAudioOut *pc_audio_test_open_ring(void) {
     PcAudioOut *out = alloc_out(0);
 

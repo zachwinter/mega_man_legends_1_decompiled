@@ -473,6 +473,20 @@ static void lifecycle_apply(PcFrontend *f, PcAppEvent event, int detail, uint32_
             (actions & PC_LIFECYCLE_ACTION_LOW_MEMORY) ? " (low-memory caches freed)" : "");
 }
 
+void pc_frontend_settings_pause(PcFrontend *f, int paused) {
+    uint32_t actions = pc_lifecycle_set_ui_paused(paused);
+
+    if (actions & PC_LIFECYCLE_ACTION_PAUSE) {
+        lifecycle_pause_outputs(f);
+    }
+    if (actions & PC_LIFECYCLE_ACTION_RESUME) {
+        lifecycle_resume_outputs(f);
+    }
+    fprintf(stderr, "pc_game: ios settings: %s ui_paused=%d paused=%d outputs_paused=%d\n",
+            paused ? "panel-open-pause" : "panel-close-resume", pc_lifecycle_ui_paused(), pc_lifecycle_paused(),
+            f != NULL ? f->lifecycle_paused : 0);
+}
+
 static void frontend_lifecycle_event(int app_event, void *user) {
     PcFrontend *f = user;
     PcAppEvent event = (PcAppEvent)app_event;

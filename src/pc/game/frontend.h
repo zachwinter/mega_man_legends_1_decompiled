@@ -118,6 +118,11 @@ int pc_frontend_check(const PcFrontendOptions *o, const char *root, const PcOutN
 PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, const PcOutName *avoid, int navoid, char *err, size_t err_size);
 /* Borrow the game's audio output for queue/counter snapshots on the game thread. */
 void pc_frontend_audio(PcFrontend *f, PcAudioOut *audio);
+#ifdef PC_IOS
+/* Pause/resume the game loop outputs for the in-app settings panel (issue #34): same presenter/audio suspension as
+ * backgrounding, leaving the app lifecycle state unchanged and releasing held inputs. */
+void pc_frontend_settings_pause(PcFrontend *f, int paused);
+#endif
 
 /* The dumps asked for and not taken: the run ended before their vblank or moment. Prints one line each (`pc_game: --dump-frame N: the run
  * ended at vblank M`, `pc_game: --dump-at MOMENT: the run ended at pass P`, the same for `--dump-gpu-at`) and returns their number; the

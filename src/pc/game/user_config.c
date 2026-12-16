@@ -672,6 +672,57 @@ static int value_text(const PcUserConfig *config, Field field, char out[INI_LINE
     return 0;
 }
 
+static int find_option(const char *section_name, const char *key) {
+    int section, i;
+
+    if (section_name == NULL || key == NULL) return -1;
+    section = choice(section_name, sections, SECTION_COUNT);
+    if (section < 0) return -1;
+    for (i = 0; i < FIELD_COUNT; i++) {
+        Field field = field_at(i);
+        if (field.section == (Section)section && strcmp(field.name, key) == 0) return i;
+    }
+    return -1;
+}
+
+int pc_user_config_get_option(const PcUserConfig *config, const char *section, const char *key, char *out, size_t size) {
+    int index = find_option(section, key);
+    char text[INI_LINE_MAX];
+    int n;
+
+    if (config == NULL || index < 0 || out == NULL || size == 0) return -1;
+    if (value_text(config, field_at(index), text) != 0) return -1;
+    n = snprintf(out, size, "%s", text);
+    return n < 0 || (size_t)n >= size ? -1 : 0;
+}
+
+int pc_user_config_set_option(PcUserConfig *config, const char *section, const char *key, const char *value) {
+    int index = find_option(section, key);
+    PcUserConfig next;
+    Field field;
+
+    if (config == NULL || value == NULL || index < 0) return -1;
+    field = field_at(index);
+    /* DISC/PATH need a config directory to resolve relative paths; the settings registry does not expose them. */
+    if (field.kind == DISC || field.kind == PATH) return -1;
+    next = *config;
+    if (!apply_value(&next, field, "", value, 0)) return -1;
+    if (value_text(&next, field, (char[INI_LINE_MAX]){0}) != 0) return -1;
+    *config = next;
+    return 0;
+}
+
+int pc_user_config_reset_option(PcUserConfig *config, const char *section, const char *key) {
+    PcUserConfig defaults;
+    char text[INI_LINE_MAX];
+    int index = find_option(section, key);
+
+    if (config == NULL || index < 0) return -1;
+    pc_user_config_init(&defaults);
+    if (value_text(&defaults, field_at(index), text) != 0) return -1;
+    return pc_user_config_set_option(config, section, key, text);
+}
+
 typedef struct {
     char *values[FIELD_COUNT];
     FILE *file;

@@ -67,16 +67,18 @@ On each launch the saved `config.ini` disc is validated again.
 
 To replace a working image with another one:
 
-1. **In the game:** press and hold with **three fingers** for about a second on the game screen. A native **Disc
-   Image** menu appears; choose **Replace Disc Image…**, pick the new `.chd` / `.cue`+`.bin` / `.bin` with the Files
-   picker, and wait for validation. The new image is saved for the next launch (close and reopen the app from the
-   app switcher to play it). If validation fails, the menu shows the reason and the current image is unchanged.
+1. **In the game:** tap the **gear button** at the bottom centre (or press and hold with **three fingers** for about
+   a second and choose **Settings**), open **Disc Image / About** and tap **Replace Disc Image…**; or from the
+   three-finger **Game Menu** choose **Replace Disc Image…** directly. Pick the new `.chd` / `.cue`+`.bin` / `.bin`
+   with the Files picker and wait for validation. The new image is saved for the next launch (close and reopen the
+   app from the app switcher to play it). If validation fails, the menu shows the reason and the current image is
+   unchanged.
 2. **Through Files:** open **On My iPhone/iPad → Mega Man Legends → Mega Man Legends PC → import → current**, delete
    or move the imported image files, and reopen the app. Onboarding then reports the missing saved image and lets
    you import a replacement.
 
-There is no full in-game options/settings screen yet; the three-finger menu (or the Files route above) is the
-documented replacement entry until that screen exists.
+The in-game **Settings** panel (gear button or three-finger Game Menu → Settings) also has **Disc Image / About**
+with the current disc path, config/log paths and the **Replace Disc Image…** action; see "In-game settings" below.
 
 ## Clear error reasons
 
@@ -164,8 +166,10 @@ indicator):
 - **Shoulders:** **L1/L2** at the top-left, **R1/R2** at the top-right. L1/R1 also turn the camera as on the
   keyboard/gamepad defaults.
 - **Top centre:** **SELECT** and **START**. START opens the game's menus/skips scenes, SELECT is the PS1 Select
-  button. There is no separate system pause button: backgrounding the app pauses the game, and the existing
-  **three-finger long-press** on the game screen opens the **Disc Image → Replace Disc Image…** menu.
+  button.
+- **Bottom centre:** a small **gear button** opens the native Settings panel. A **three-finger long-press** on the
+  game screen opens the **Game Menu** with **Settings** and **Replace Disc Image…** entries. The panel (and a
+  separate system pause) suspends the game and audio while open; backgrounding the app also pauses the game.
 
 Touches are multitouch-safe: a finger is captured by the control it starts on, so moving with the left thumb while
 firing with the right (and holding a shoulder) works at the same time. Finger IDs on the virtual d-pad keep steering
@@ -173,7 +177,8 @@ while the thumb slides (clamped to the control), a face/shoulder button releases
 slid back, and touches that start on the empty gameplay area are ignored (unless camera drag is enabled below) so
 resting a palm on the screen does not press buttons. Touches are released on focus loss, backgrounding and resume, so
 no button stays stuck. The overlay is a non-interactive view above the Metal/SDL picture; it does not intercept
-touches from SDL or the three-finger Disc Image gesture. The app is landscape-only, `UIRequiresFullScreen`, hides the
+touches from SDL. Only the small gear button sibling above the overlay and the three-finger long-press recognizer are
+interactive, and they are disabled/hidden while the Settings panel is open. The app is landscape-only, `UIRequiresFullScreen`, hides the
 status bar and defers the home-indicator edge swipe; the first swipe only reveals the indicator.
 
 **Rotary touch stick (`layout=rotary`, issue #32):** one fixed-centre control replaces the d-pad/analog on the
@@ -203,10 +208,11 @@ always work. There is no separate right-side camera stick; `camera_drag`, the L1
 camera turning.
 
 **Touch settings** live in the `[touch]` section of `config.ini` (`Documents/Mega Man Legends PC/config.ini`, visible
-in Files; edit while the game is closed, then relaunch). Invalid values warn on stderr and use the default. The same
-validated settings are exposed through the pure-C `PcTouchConfig` API (`pc_touch_config_init`, `pc_touch_config_clamp`,
-`pc_touch_layout_name/parse`, `pc_touch_camera_mode_name/parse`, `pc_touch_config_set_option`) for the settings UI
-(issue #34):
+in Files). Open the in-game **Settings → Controls / Touch** panel to tune them live while playing; editing `config.ini`
+while the game is closed also works. Invalid values warn on stderr and use the default. The same validated settings are
+exposed through the pure-C `PcTouchConfig` API (`pc_touch_config_init`, `pc_touch_config_clamp`,
+`pc_touch_layout_name/parse`, `pc_touch_camera_mode_name/parse`, `pc_touch_config_set_option`) and the shared settings
+registry (`src/pc/game/settings_registry.{c,h}`):
 
 | `[touch]` key | Values and default |
 |---|---|
@@ -229,9 +235,9 @@ validated settings are exposed through the pure-C `PcTouchConfig` API (`pc_touch
 | `rotary_pulse_duty` | Integer 5–100 %, default 50. Pulse mode on-time within the period. |
 
 **Native motion controls (CoreMotion, issue #33):** off by default (`[motion] enabled=0`) so touch, controllers and
-existing behavior are unchanged until you opt in. Enable it by editing the `[motion]` section of
-`Documents/Mega Man Legends PC/config.ini` (Files app → Mega Man Legends → Mega Man Legends PC, or Finder/`devicectl`
-on a mounted device) **while the app is closed**, then relaunch. The app samples `CMDeviceMotion` at 60 Hz on a
+existing behavior are unchanged until you opt in. Enable it live in **Settings → Motion / Gestures** (turn **Motion
+controls** on and choose a mode), or by editing the `[motion]` section of `Documents/Mega Man Legends PC/config.ini`
+(visible in Files) while the app is closed and relaunching. The app samples `CMDeviceMotion` at 60 Hz on a
 background queue (gravity, user acceleration, rotation rate), compensates for landscape left/right orientation,
 low-pass filters with `smoothing_ms`, subtracts a recentered neutral pose (captured on start with
 `recenter_on_start=1`), and maps the result to PS1 pad bits that are **ORed** with touch and controllers — motion never
@@ -254,10 +260,10 @@ overrides a held touch/button, and a motion bit releases normally. All motion ou
   deg/s. Each action has its own cooldown and can be mapped to any PS1 button (`cross`, `circle`, `square`,
   `triangle`, `l1`, `r1`, `l2`, `r2`, `up/down/left/right`, `start`, `select`, `l3`, `r3`, `none`).
 - **Recenter / neutral pose:** `recenter_on_start=1` (default) captures the pose at launch as neutral; the game also
-  recenters on resume from background. To tune a new comfortable pose, either set the phone at that pose and relaunch
-  (or toggle `enabled=1` again on the next launch); the reusable `pc_motion_pad_recenter()` / `pc_ios_motion_recenter()`
-  API is exposed for the settings UI in issue #34. `invert_x`/`invert_y` flip the horizontal/vertical direction;
-  `smoothing_ms` (`0..500`, default 60; 0 = raw) sets the low-pass time constant.
+  recenters on resume from background. To tune a new comfortable pose, hold the phone in that pose and tap **Recenter
+  motion** in **Settings → Motion / Gestures** (it calibrates when the panel closes and the game resumes); you can
+  also relaunch. `invert_x`/`invert_y` flip the horizontal/vertical direction; `smoothing_ms` (`0..500`, default 60;
+  0 = raw) sets the low-pass time constant.
 - **Diagnostics / tuning:** startup logs the resolved config and sensor status in `logs/ios-last.log`
   (`pc_game: ios motion: enabled=... mode=...`, `pc_game: ios motion: gestures ...`, and
   `pc_game: ios motion: sensor=available interval_ms=16 ...`; on a device without device motion, or the Simulator,
@@ -269,8 +275,9 @@ overrides a held touch/button, and a motion bit releases normally. All motion ou
   `[motion]` for config compatibility but never feeds the mapper (no sensor bridge); `MML_MOTION_FORCE=1` on desktop is
   only a test hook for the pure-C path. `NSMotionUsageDescription` is in Info.plist.
 
-All `[motion]` keys (defaults tuned conservatively; edit while the app is closed, invalid values warn and use the
-default; the same validated settings are exposed through the pure-C `PcMotionConfig` API with
+All `[motion]` keys (defaults tuned conservatively; tune them live in **Settings → Motion / Gestures** or edit
+`config.ini` while closed; invalid values warn and use the default; the same validated settings are exposed through the
+shared settings registry and the pure-C `PcMotionConfig` API with
 `pc_motion_config_init/clamp/set_option`, `pc_motion_mode_name/parse`, `pc_motion_camera_source_name/parse`,
 `pc_motion_button_name/parse` for the issue #34 settings UI):
 
@@ -308,6 +315,42 @@ default; the same validated settings are exposed through the pure-C `PcMotionCon
 | `flick_button` | PS1 button name, default `none`. |
 | `flick_threshold` | Integer 30–720 deg/s tilt rotation rate, default 180. |
 | `flick_cooldown_ms` | Integer 50–2000 ms, default 300. |
+
+## In-game settings
+
+The native **Settings** panel is available while playing, styled like the dark onboarding screen and sized for
+landscape iPhones/iPads (safe areas, scrolling content, Dynamic Type labels, 44 pt controls, accessibility labels and
+identifiers):
+
+- **Open** it with the **gear button** at the bottom centre of the game screen, or with a **three-finger long-press**
+  → **Settings**. Close it with **Done** (top right). The panel immediately pauses the game loop, audio device and
+  presenter (releasing held touches/keys), hides the touch overlay/gear, and resumes cleanly on close; held inputs are
+  released again and the touch layout/overlay is refreshed, so nothing sticks. Backgrounding while the panel is open
+  keeps the panel and its values; foregrounding keeps the panel paused until you close it.
+- **Grouped navigation** (left sidebar): **Controls / Touch** (overlay, opacity, scale, layout, deadzone, lefty,
+  camera drag, haptics, and the rotary stick's camera/gain/threshold/hysteresis/deadzone/activation/invert/pulse
+  options), **Motion / Gestures** (all `[motion]` keys: enable/mode/camera source, tilt/rotation tuning, camera
+  thresholds/pulse, smoothing/invert, recenter-on-start, debug logging, and lift/shake/twist/flick buttons and
+  thresholds/cooldowns/hold), **Display / Renderer** (SDL renderer, presenter, GPU renderer, GPU VRAM scale, upscaler
+  and quality, flicker fix, window scale/fullscreen, monitor, filter, fit), **Audio** (volume, mute, audio latency),
+  and **Disc Image / About** (current disc/config/log paths, version, skip-launcher option and **Replace Disc
+  Image…**). Every option shows a value label and help text; booleans use switches, enums use segmented controls or a
+  menu for long lists, numbers use sliders + steppers. Each section has **Reset section**; **Disc Image / About**
+  has **Reset all settings** (resets the options, preserving disc/card paths, recent discs and input bindings).
+- **Live vs restart:** touch, motion (including enabling/disabling the sensor, mode, thresholds and gesture buttons)
+  and audio volume/mute apply **live** while the panel is open and persist automatically to `config.ini` using an
+  atomic replace (slider changes debounce briefly; switches/steppers/menus and panel close save immediately).
+  Display/renderer options (renderer, presenter, GPU renderer/scale, upscaler/quality, flicker fix, filter, fit,
+  window scale/fullscreen, monitor), audio latency, skip-launcher and replacing the disc are marked **Restart
+  required** and take effect the next time the app launches.
+- **Motion status / recenter:** the Motion page shows the sensor state and reason (including the Simulator/no-sensor
+  fallback), calibration state, last tilt/lift and mask, plus raw gravity/acceleration/rotation when a sample is
+  available. Sensor sampling pauses while the panel is open, so the card explains that; **Recenter motion** requests
+  a new neutral pose that is captured when you close the panel and the game resumes.
+- **Persist / invalid values:** every change is validated through `user_config.c` and the touch/motion config
+  validators (`pc_touch_config_set_option`, `pc_motion_config_set_option`); invalid choices are rejected by the UI and
+  never corrupt `config.ini`. Values changed in the panel are written to `Documents/Mega Man Legends PC/config.ini`
+  and survive relaunch; nothing is uploaded.
 
 **Bluetooth controllers:** MFi, Xbox, DualSense/DualShock and other controllers supported by iOS's Game Controller
 framework work through SDL3's gamepad layer. Pair the controller in the iOS **Settings → Bluetooth** screen (or use
@@ -348,6 +391,9 @@ overrides for smoke tests and local checks (pass them through `SIMCTL_CHILD_*` w
 | `MML_IOS_FRAMES=N` | exit after N game passes |
 | `MML_IOS_ARGS` | extra player arguments (an explicit `--cue`/`--chd` also bypasses onboarding) |
 | `MML_IOS_PRESENTER`, `MML_IOS_GPU_RENDERER`, `MML_IOS_UPSCALER`, `MML_IOS_UPSCALE_QUALITY`, `MML_IOS_SCALE`, `MML_IOS_CARD1`, `MML_IOS_CARD1_SCRATCH` | as in `docs/building-ios.md`; `MML_IOS_SCALE` is the window `--scale`, while the R1 GPU scale is `--gpu-scale N` in `MML_IOS_ARGS` or `gpu_scale=` in `config.ini` (0/unset uses the device default 2 on iPhone, 3 on iPad) |
+| `MML_IOS_SETTINGS` | test hook: open the native Settings panel on launch; `touch`, `motion`, `display`, `audio`, `system`, `open` (Controls / Touch) or a numeric section index (`1`..`4` = Motion..Disc/About). The panel pauses the game until `Done`/close or a script closes it; logs `pc_game: ios settings: open section=...` and `panel-open-pause` |
+| `MML_IOS_SETTINGS_SCRIPT` | test hook with `MML_IOS_SETTINGS`: semicolon-separated `page:<id\|N>`, `set:<section>.<key>=<value>`, `save`, `recenter`, `close`, e.g. `page:motion;set:touch.opacity=80;set:motion.enabled=1;save;close`; runs in the panel after it appears, logging each step and the live apply/save lines |
+| `MML_IOS_SETTINGS_SCRIPT_DELAY_MS` | delay between scripted Settings steps in ms (default 350) |
 | `MML_TOUCH_INJECT` | test hook: comma/semicolon-separated `FRAME:down|move|up|cancel:FINGER_ID[:X:Y]` events at video-pump frames in normalized window coordinates, fed through the real SDL finger -> touch-pad mapping (`FRAME` starts at 0), including `layout=rotary` twist scripts and pulse frames. Logs `pc_game: touch inject: ... mask=0x...`; startup logs `pc_game: ios touch: rotary camera=... gain=... threshold=... hysteresis=... deadzone=... activation=... invert=... pulse_period=... pulse_duty=...`; on desktop it also forces the touch path on, and in the Simulator it drives touch-only runs without UI automation |
 | `MML_MOTION_FORCE` | desktop test hook: with `MML_MOTION_FORCE=1` the desktop window keeps an enabled `[motion]` config in `PcMotionPad` for direct pure-C/unit integration; there is no desktop CoreMotion bridge |
 
@@ -358,8 +404,9 @@ invalid-file rejection are checked programmatically with `MML_IOS_IMPORT_SOURCE`
 
 Known limitations: the Files picker needs a `.cue` and its `.bin` selected together (it does not browse a folder);
 a standalone `.bin` import assumes one `MODE2/2352` track; the in-game replacement menu appears in the current
-window on the next launch rather than restarting the running game; touch and motion settings are edited in `config.ini`
-(no in-game options screen yet; issue #34 adds the native settings UI exposing all `[touch]`/`[motion]` tunables). The original app icon/launch assets and device signing/packaging workflow are in
+window on the next launch rather than restarting the running game; touch, motion, audio and display tunables are
+edited in the native Settings panel (or `config.ini`), with live vs restart-required options marked in the panel. The
+original app icon/launch assets and device signing/packaging workflow are in
 place; physical-device checks (R1/MetalFX/thermal/battery, real multi-touch and haptics, Bluetooth controllers,
 audio route/interruption, card save across relaunch) still need a real iPhone/iPad and are tracked in issue #30
 (use `tools/pc/ios_device_check.py` / `make ios-device-checklist` for the repeatable checklist and logs). The

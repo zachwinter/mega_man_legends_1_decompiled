@@ -458,6 +458,24 @@ int main(void) {
     CHECK(waits == 2 && !pc_lifecycle_paused());
     pc_lifecycle_clear_wait_callback();
 
+    /* issue #34: in-app settings panel pauses the game loop without changing app state; background/resume keeps it */
+    pc_lifecycle_reset();
+    CHECK(!pc_lifecycle_ui_paused());
+    a = pc_lifecycle_set_ui_paused(1);
+    CHECK(a == PC_LIFECYCLE_ACTION_PAUSE && pc_lifecycle_paused() && pc_lifecycle_ui_paused());
+    CHECK(pc_lifecycle_set_ui_paused(1) == 0);
+    CHECK(strcmp(pc_lifecycle_state_name(), "active") == 0);
+    a = pc_lifecycle_set_ui_paused(0);
+    CHECK(a == PC_LIFECYCLE_ACTION_RESUME && !pc_lifecycle_paused() && !pc_lifecycle_ui_paused());
+    pc_lifecycle_reset();
+    CHECK(pc_lifecycle_set_ui_paused(1) == PC_LIFECYCLE_ACTION_PAUSE);
+    a = pc_lifecycle_event(PC_APP_EVENT_DID_ENTER_BACKGROUND, 0);
+    CHECK(a == PC_LIFECYCLE_ACTION_FLUSH && pc_lifecycle_paused() && pc_lifecycle_ui_paused());
+    CHECK(pc_lifecycle_set_ui_paused(0) == 0 && pc_lifecycle_paused());
+    a = pc_lifecycle_event(PC_APP_EVENT_DID_BECOME_ACTIVE, 0);
+    CHECK(a == PC_LIFECYCLE_ACTION_RESUME && !pc_lifecycle_paused());
+    pc_lifecycle_reset();
+
     if (failed) { printf("lifecycle_probe: FAIL (%d of %d)\n", failed, checks); return 1; }
     printf("lifecycle_probe: PASS (%d checks)\n", checks);
     return 0;
@@ -1519,3 +1537,27 @@ def test_ios_bundle_verifier_requires_file_sharing_keys(tmp_path):
     (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
     with pytest.raises(ios_app.BuildError, match="NSMotionUsageDescription"):
         ios_app.verify_bundle(bundle)
+
+
+
+def test_ios_settings_panel_registry_env_hooks_and_gear_are_wired():
+    """Issue #34: the native settings panel uses the shared registry, pauses/resumes the game, persists through
+    pc_settings_save, offers a gear button + three-finger menu entry, and has env test hooks for Simulator smoke."""
+    runtime = (ROOT / "src/pc/gpu/metal/ios_runtime.mm").read_text()
+    main = (ROOT / "src/pc/game/pc_main.c").read_text()
+    header = (ROOT / "src/pc/sdl/ios_runtime.h").read_text()
+    frontend = (ROOT / "src/pc/game/frontend.c").read_text()
+    for needle in ("settings_registry.h", "pc_settings_set", "pc_settings_save", "pc_ios_settings_attach",
+                   "pc_ios_settings_install_button", "gearshape.fill", "settings-panel", "settings-done",
+                   "settings-button", "settings-tab-", "MML_IOS_SETTINGS", "MML_IOS_SETTINGS_SCRIPT",
+                   "settings-motion-status", "settings-log-info", "\"Settings\"", "pc_ios_settings_open"):
+        assert needle in runtime, needle
+    for needle in ("pc_ios_settings_attach", "pc_ios_settings_is_open", "pc_ios_settings_complete_close",
+                   "Settings", "pc_ios_show_replace_menu"):
+        assert needle in header or needle in runtime, needle
+    assert "panel-open-pause" in frontend and "pc_lifecycle_set_ui_paused" in frontend
+    assert "PcIosSettingsHost host;" in main and "pc_ios_settings_attach(&user_config, user_paths.config, &host)" in main
+    assert "ios_settings_apply_touch" in main and "ios_settings_apply_motion" in main and "ios_settings_apply_audio" in main
+    assert "pc_frontend_settings_pause(frontend, 1)" in main and "pc_frontend_settings_pause(frontend, 0)" in main
+    assert "pc_settings_apply" in main and "pc_settings_save" in main
+    assert "pc_ios_show_replace_menu" in runtime and "addAction:[UIAlertAction actionWithTitle:@\"Settings\"" in runtime

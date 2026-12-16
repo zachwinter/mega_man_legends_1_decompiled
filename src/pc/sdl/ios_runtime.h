@@ -7,6 +7,7 @@
 
 #include <stddef.h>
 #include "../runtime/motion_pad.h"
+#include "../game/user_config.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,9 +58,11 @@ const char *pc_ios_log_tee_path(void);
  * configured (or an explicit override is active), -1 when the import/onboarding failed. */
 int pc_ios_first_run(const char *config_path, const char *documents);
 
-/* Installs the in-game three-finger long-press "Disc Image" menu for replacing the imported image; the frontend
- * calls it once the SDL window exists (non-headless runs). */
+/* Installs the in-game three-finger long-press menu (Settings / Disc Image) for replacing the imported image or
+ * opening the settings panel; the frontend calls it once the SDL window exists (non-headless runs). */
 void pc_ios_install_replace_gesture(void);
+/* Present the Disc Image replace alert (also reachable from the settings panel's Replace Disc Image action). */
+void pc_ios_show_replace_menu(void);
 
 /* On-screen touch controls overlay and haptics (issue #29). The native UIKit overlay draws the pure-C touch layout
  * from src/pc/runtime/touch_pad.h (same geometry the SDL finger events hit-test) as a non-interactive sibling above the
@@ -78,6 +81,9 @@ void pc_ios_haptic_tap(void);
  * latest() returns 1 with the latest sample (or 0 before the first sample) and attaches the current interface
  * orientation. recenter() requests a neutral-pose capture consumed by take_recenter() in the video pump. */
 int pc_ios_motion_start(const PcMotionConfig *config);
+/* Update the enabled/motion configuration without starting sampling (settings panel live-apply, issue #34);
+ * stops an active sensor when disabled. pc_ios_motion_set_active(1) starts it on resume/close. */
+void pc_ios_motion_set_config(const PcMotionConfig *config);
 void pc_ios_motion_stop(void);
 void pc_ios_motion_set_active(int active);
 int pc_ios_motion_latest(PcMotionSample *out);
@@ -85,6 +91,29 @@ void pc_ios_motion_recenter(void);
 int pc_ios_motion_take_recenter(void);
 int pc_ios_motion_available(void);
 const char *pc_ios_motion_status_reason(void);
+
+/* Native settings UI host (issue #34). pc_main registers the running player's config pointer/path and callbacks;
+ * the UIKit panel reads/writes/validates through the pure-C settings registry, persists atomically with
+ * pc_settings_save, and calls pause/resume (game loop + audio/video), apply (live touch/motion/audio), recenter
+ * and replace-disc actions. The gear button on the touch overlay and the three-finger menu open the panel. */
+typedef struct {
+    void *user;
+    void (*pause)(void *user);               /* panel opened: suspend game loop/audio/presenter */
+    void (*resume)(void *user);              /* panel closed: resume */
+    int (*apply)(void *user, int setting_index); /* live-apply one registry option (-1 = all live domains) */
+    int (*save)(void *user);                 /* persist config.ini; 0 or -1 */
+    void (*recenter_motion)(void *user);     /* capture/recenter neutral motion pose */
+    void (*replace_disc)(void *user);        /* show the disc replace menu/picker */
+} PcIosSettingsHost;
+
+void pc_ios_settings_attach(PcUserConfig *config, const char *config_path, const PcIosSettingsHost *host);
+void pc_ios_settings_detach(void);
+int pc_ios_settings_is_open(void);
+/* Open/close programmatically (the gear button/menu call these too; env test hooks can open on launch). */
+void pc_ios_settings_open(int section);
+void pc_ios_settings_close(void);
+/* Install the visible gear button above the touch overlay (called by attach once the SDL/UIKit view exists). */
+void pc_ios_settings_install_button(void);
 
 #ifdef __cplusplus
 }

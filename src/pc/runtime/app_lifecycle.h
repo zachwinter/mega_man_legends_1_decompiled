@@ -43,9 +43,13 @@ void pc_lifecycle_reset(void);
  * events are idempotent: a repeated resign/background does not request another PAUSE or FLUSH, a repeated active
  * does not request another RESUME, and a repeated terminate does nothing. */
 uint32_t pc_lifecycle_event(PcAppEvent event, int detail);
-/* 1 while the game must not advance: inactive/background/foreground-pending/terminated, or an audio interruption
- * is keeping the game paused. */
+/* 1 while the game must not advance: inactive/background/foreground-pending/terminated, an audio interruption,
+ * or the in-game settings panel (ui_paused, issue #34) is open. */
 int pc_lifecycle_paused(void);
+/* Pause/unpause the game loop for an in-app modal panel (iOS settings, issue #34) without changing the app state.
+ * Returns the PC_LIFECYCLE_ACTION_PAUSE/RESUME transition bits (0 if the combined paused state did not change). */
+uint32_t pc_lifecycle_set_ui_paused(int paused);
+int pc_lifecycle_ui_paused(void);
 /* The current state as a small token for logs: active, inactive, background, foreground or terminated. */
 const char *pc_lifecycle_state_name(void);
 uint32_t pc_lifecycle_low_memory_count(void);
