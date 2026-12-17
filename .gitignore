@@ -36,7 +36,7 @@
 
 # Downloaded tools and Python environment
 /bin/
-/.venv/
+/.venv
 __pycache__/
 *.pyc
 
@@ -64,6 +64,9 @@ HANDOFF-*.md
 
 # IDE project settings (JetBrains), local to each checkout
 .idea/
+
+# OS metadata files
+.DS_Store
 
 # Signing identities/profiles and packaged device builds (never committed; keep under build/ or outside the repo)
 *.mobileprovision
