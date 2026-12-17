@@ -1,7 +1,11 @@
 /* Objective-C++ Metal R1 GPU renderer (metal_gpu.h). */
 #import <Foundation/Foundation.h>
+#import <TargetConditionals.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#if TARGET_OS_IPHONE
+#import <UIKit/UIKit.h>
+#endif
 
 #include "metal_gpu.h"
 #include "cap_policy.h"
@@ -451,6 +455,7 @@ struct PcMetalGpu {
     id<MTLCommandQueue> queue;
     int requested_scale, scale;
     int policy_max_scale;
+    int default_scale;
     char device_name[128];
     char clamp_reason[64];
     char policy_reason[64];
@@ -1466,6 +1471,28 @@ static id<MTLLibrary> load_library(PcMetalGpu *g, char *err, size_t err_size) {
         }
     }
     if (lib == nil) {
+        /* Same bundle lookup as the presenter's SDL_GetBasePath search, without requiring SDL headers here. */
+        NSString *bundle = [[NSBundle mainBundle] bundlePath];
+        if (bundle != nil) {
+            for (size_t i = 0; i < 2 && lib == nil; i++) {
+                NSString *path = [bundle stringByAppendingPathComponent:(i == 0 ? @"gpu.metallib"
+                                                                                  : @"../Resources/gpu.metallib")];
+                if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
+                    lib = [g->device newLibraryWithURL:[NSURL fileURLWithPath:path] error:&e];
+                }
+            }
+        }
+    }
+    if (lib == nil) {
+        NSString *res = [[NSBundle mainBundle] resourcePath];
+        if (res != nil) {
+            NSString *path = [res stringByAppendingPathComponent:@"gpu.metallib"];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
+                lib = [g->device newLibraryWithURL:[NSURL fileURLWithPath:path] error:&e];
+            }
+        }
+    }
+    if (lib == nil) {
         e = nil;
         lib = [g->device newLibraryWithSource:[NSString stringWithUTF8String:kGpuShaderSource] options:nil error:&e];
     }
@@ -1527,6 +1554,33 @@ static id<MTLRenderPipelineState> make_render(id<MTLDevice> dev, id<MTLLibrary> 
     return pipe;
 }
 
+static PcGpuFamily query_family_enum(id<MTLDevice> device) {
+#if TARGET_OS_OSX || !TARGET_OS_SIMULATOR
+    if (@available(iOS 26.0, macOS 26.0, *)) {
+        if ([device supportsFamily:MTLGPUFamilyMetal4]) return PC_GPU_FAMILY_METAL4;
+    }
+#endif
+    if (@available(iOS 16.0, macOS 13.0, *)) {
+        if ([device supportsFamily:MTLGPUFamilyMetal3]) return PC_GPU_FAMILY_METAL3;
+    }
+    if ([device supportsFamily:MTLGPUFamilyApple9]) return PC_GPU_FAMILY_APPLE9;
+    if ([device supportsFamily:MTLGPUFamilyApple8]) return PC_GPU_FAMILY_APPLE8;
+    if ([device supportsFamily:MTLGPUFamilyApple7]) return PC_GPU_FAMILY_APPLE7;
+#if TARGET_OS_OSX
+    if ([device supportsFamily:MTLGPUFamilyMac2]) return PC_GPU_FAMILY_MAC2;
+#endif
+    return PC_GPU_FAMILY_LEGACY;
+}
+
+static u32 metal_gpu_policy_bpp(const PcGpuDeviceInfo *info) {
+#if TARGET_OS_IPHONE
+    if (info != NULL && info->platform == PC_GPU_PLATFORM_IOS) return PC_GPU_R1_TEMPORAL_BPP;
+#else
+    (void)info;
+#endif
+    return PC_GPU_R1_TARGET_BPP;
+}
+
 static void fill_metal_device_info(id<MTLDevice> device, PcGpuDeviceInfo *info) {
     pc_gpu_device_info_init(info);
     if (device == nil) return;
@@ -1538,9 +1592,24 @@ static void fill_metal_device_info(id<MTLDevice> device, PcGpuDeviceInfo *info) 
         if (info->vendor == PC_GPU_VENDOR_UNKNOWN && [device supportsFamily:MTLGPUFamilyApple7])
             info->vendor = PC_GPU_VENDOR_APPLE;
     }
+    info->family = query_family_enum(device);
     info->unified_memory = [device hasUnifiedMemory] ? 1 : 0;
     info->recommended_working_set = (uint64_t)[device recommendedMaxWorkingSetSize];
     info->max_texture_dim = pc_gpu_default_max_texture_dim(info->vendor);
+#if TARGET_OS_IPHONE
+    info->platform = PC_GPU_PLATFORM_IOS;
+    info->is_simulator = TARGET_OS_SIMULATOR ? 1 : 0;
+    info->form_factor = ([[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad)
+                            ? PC_GPU_FORM_FACTOR_TABLET : PC_GPU_FORM_FACTOR_PHONE;
+    info->physical_memory = (uint64_t)[[NSProcessInfo processInfo] physicalMemory];
+    info->thermal_state = (int)[[NSProcessInfo processInfo] thermalState];
+    info->low_power_mode = [[NSProcessInfo processInfo] isLowPowerModeEnabled] ? 1 : 0;
+    if (info->family == PC_GPU_FAMILY_UNKNOWN || info->family == PC_GPU_FAMILY_LEGACY)
+        info->max_texture_dim = 8192u;
+#elif TARGET_OS_OSX
+    info->platform = PC_GPU_PLATFORM_MACOS;
+    info->form_factor = PC_GPU_FORM_FACTOR_DESKTOP;
+#endif
 }
 
 static int create_vram_textures(PcMetalGpu *g) {
@@ -1565,7 +1634,13 @@ static int create_vram_textures(PcMetalGpu *g) {
                                                                height:gpu_front_scale_h(g->scale)
                                                             mipmapped:NO];
         td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+#if TARGET_OS_IPHONE
+        /* iOS devices (and the simulator) reject MTLStorageModeShared for depth textures: the tile-based GPU
+         * requires private storage. The depth readback path below blits to a shared buffer instead. */
+        td.storageMode = MTLStorageModePrivate;
+#else
         td.storageMode = MTLStorageModeShared;
+#endif
         g->depth_tex = [g->device newTextureWithDescriptor:td];
         if (g->color_tex == nil || g->raw_tex == nil || g->depth_tex == nil) {
             if (g->color_tex != nil) { [g->color_tex release]; g->color_tex = nil; }
@@ -1603,14 +1678,27 @@ PcMetalGpu *pc_metal_gpu_create(int requested_scale, void *mtl_device, void *mtl
         set_err(err, err_size, "no Metal device or command queue");
         goto fail;
     }
+#if TARGET_OS_SIMULATOR
+    /* The iOS Simulator Metal backend rejects [[color(0)]] render-target reads at pipeline creation. Keep R1 for
+     * physical devices and fall back to the software GPU with a clear, deterministic reason on Simulator. */
+    set_err(err, err_size, "the iOS Simulator does not support Metal framebuffer fetch ([[color(0)]]); "
+                           "R1 needs a physical iPhone/iPad");
+    goto fail;
+#endif
     @autoreleasepool {
         const char *name = [[g->device name] UTF8String];
         snprintf(g->device_name, sizeof(g->device_name), "%s", name != NULL ? name : "Metal device");
         fill_metal_device_info(g->device, &dev_info);
+        {
+            u32 bpp = metal_gpu_policy_bpp(&dev_info);
+            pc_gpu_scale_policy(&dev_info, bpp, &policy);
+            if (requested_scale <= 0) requested_scale = policy.default_scale;
+        }
         g->requested_scale = requested_scale;
-        g->scale = pc_gpu_scale_clamp_with_policy(requested_scale, &dev_info, 12u, &policy, g->clamp_reason,
-                                                  sizeof(g->clamp_reason));
+        g->scale = pc_gpu_scale_clamp_with_policy(requested_scale, &dev_info, metal_gpu_policy_bpp(&dev_info), &policy,
+                                                  g->clamp_reason, sizeof(g->clamp_reason));
         g->policy_max_scale = policy.max_scale;
+        g->default_scale = policy.default_scale;
         snprintf(g->policy_reason, sizeof(g->policy_reason), "%s", policy.reason);
         g->precise_vertices = 1;
         g->jitter_x = g->jitter_y = 0.0f;
@@ -1700,6 +1788,7 @@ void pc_metal_gpu_info(const PcMetalGpu *g, PcMetalGpuInfo *out) {
     out->requested_scale = g->requested_scale;
     out->scale = g->scale;
     out->policy_max_scale = g->policy_max_scale;
+    out->default_scale = g->default_scale;
     snprintf(out->device_name, sizeof(out->device_name), "%s", g->device_name);
     snprintf(out->clamp_reason, sizeof(out->clamp_reason), "%s", g->clamp_reason);
     snprintf(out->policy_reason, sizeof(out->policy_reason), "%s", g->policy_reason);
@@ -1720,32 +1809,76 @@ void *pc_metal_gpu_aux_texture(PcMetalGpu *g) {
     return g != NULL ? (void *)g->aux_tex : NULL;
 }
 
-void pc_metal_gpu_set_temporal_inputs(PcMetalGpu *g, int enabled) {
-    if (g == NULL) return;
+static id<MTLTexture> create_aux_texture(PcMetalGpu *g) {
+    id<MTLTexture> tex = nil;
+
+    @autoreleasepool {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                                                     width:gpu_front_scale_w(g->scale)
+                                                                                    height:gpu_front_scale_h(g->scale)
+                                                                                 mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        td.storageMode = MTLStorageModeShared;
+        tex = [g->device newTextureWithDescriptor:td];
+    }
+    return tex;
+}
+
+static void release_vram_textures(PcMetalGpu *g) {
+    if (g->color_tex != nil) { [g->color_tex release]; g->color_tex = nil; }
+    if (g->raw_tex != nil) { [g->raw_tex release]; g->raw_tex = nil; }
+    if (g->depth_tex != nil) { [g->depth_tex release]; g->depth_tex = nil; }
+    if (g->aux_tex != nil) { [g->aux_tex release]; g->aux_tex = nil; }
+}
+
+int pc_metal_gpu_set_temporal_inputs(PcMetalGpu *g, int enabled) {
+    int reduced = 0;
+
+    if (g == NULL) return -1;
     if (!enabled) {
         if (g->aux_tex != nil) {
             [g->aux_tex release];
             g->aux_tex = nil;
         }
         g->temporal_inputs = 0;
-        return;
+        return 0;
     }
-    if (g->aux_tex == nil) {
-        @autoreleasepool {
-            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
-                                                                                         width:gpu_front_scale_w(g->scale)
-                                                                                        height:gpu_front_scale_h(g->scale)
-                                                                                     mipmapped:NO];
-            td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-            td.storageMode = MTLStorageModeShared;
-            g->aux_tex = [g->device newTextureWithDescriptor:td];
-        }
-        if (g->aux_tex == nil) {
-            g->temporal_inputs = 0;
-            return;
+    if (g->temporal_inputs && g->aux_tex != nil) return 0;
+    @autoreleasepool {
+        for (;;) {
+            if (g->aux_tex == nil) g->aux_tex = create_aux_texture(g);
+            if (g->aux_tex != nil) {
+                if (reduced)
+                    snprintf(g->clamp_reason, sizeof(g->clamp_reason),
+                             "temporal aux allocation failed; reduced to %dx", g->scale);
+                g->temporal_inputs = 1;
+                return 0;
+            }
+            if (g->scale <= GPU_FRONT_SCALE_MIN) break;
+            /* Startup allocation retry: finish queued work, drop the old targets and retry color/raw/depth+aux at
+             * the next lower scale so R2 depth and the MetalFX Temporal aux texture stay inside the memory budget. */
+            {
+                int old_scale = g->scale;
+
+                (void)pc_metal_gpu_flush(g, 1, NULL, 0);
+                release_vram_textures(g);
+                g->scale--;
+                reduced = 1;
+                if (!create_vram_textures(g)) {
+                    g->scale = old_scale;
+                    if (create_vram_textures(g)) g->depth_needs_clear = 1;
+                    g->temporal_inputs = 0;
+                    snprintf(g->clamp_reason, sizeof(g->clamp_reason),
+                             "temporal aux allocation failed; keeping %dx", g->scale);
+                    return -1;
+                }
+                g->depth_needs_clear = 1;
+            }
         }
     }
-    g->temporal_inputs = 1;
+    g->temporal_inputs = 0;
+    snprintf(g->clamp_reason, sizeof(g->clamp_reason), "temporal aux allocation failed at %dx", g->scale);
+    return -1;
 }
 
 int pc_metal_gpu_get_temporal_inputs(const PcMetalGpu *g) {
@@ -2137,10 +2270,43 @@ int pc_metal_gpu_capture_depth(PcMetalGpu *g, float *out, size_t out_count, char
         }
         [barrier commit];
         [barrier waitUntilCompleted];
-        [g->depth_tex getBytes:out
-                   bytesPerRow:(NSUInteger)w * sizeof(float)
-                    fromRegion:MTLRegionMake2D(0, 0, w, h)
-                   mipmapLevel:0];
+        if (g->depth_tex.storageMode == MTLStorageModeShared) {
+            [g->depth_tex getBytes:out
+                       bytesPerRow:(NSUInteger)w * sizeof(float)
+                        fromRegion:MTLRegionMake2D(0, 0, w, h)
+                       mipmapLevel:0];
+        } else {
+            NSUInteger row = (NSUInteger)w * sizeof(float);
+            NSUInteger stride = (row + 255u) & ~(NSUInteger)255u;
+            id<MTLBuffer> staging = [g->device newBufferWithLength:stride * (NSUInteger)h
+                                                          options:MTLResourceStorageModeShared];
+            id<MTLCommandBuffer> copy_cmd;
+            id<MTLBlitCommandEncoder> blit;
+            NSUInteger y;
+
+            if (staging == nil) {
+                set_err(err, err_size, "cannot create the Metal depth readback buffer");
+                return -1;
+            }
+            copy_cmd = [g->queue commandBuffer];
+            blit = [copy_cmd blitCommandEncoder];
+            [blit copyFromTexture:g->depth_tex
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(w, h, 1)
+                         toBuffer:staging
+                destinationOffset:0
+           destinationBytesPerRow:stride
+         destinationBytesPerImage:stride * (NSUInteger)h];
+            [blit endEncoding];
+            [copy_cmd commit];
+            [copy_cmd waitUntilCompleted];
+            for (y = 0; y < h; y++) {
+                memcpy((u8 *)out + y * row, (const u8 *)staging.contents + y * stride, row);
+            }
+            [staging release];
+        }
     }
     return 0;
 }

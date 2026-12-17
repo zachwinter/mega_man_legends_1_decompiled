@@ -1,4 +1,5 @@
 #include "launcher.h"
+#include "../game/settings_registry.h"
 #include "../sdl/app_identity.h"
 #include "../sdl/pad_defaults.h"
 
@@ -13,6 +14,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -22,8 +24,10 @@
 namespace {
 namespace fs = std::filesystem;
 
-enum class Page { Disc, Display, Audio, Controls, Cards, Advanced };
+enum class Page { Disc = 0, Display, Audio, Controls, Cards, Advanced, Touch, Motion, DisplayAll, AudioAll, System, Count };
 constexpr const char *pages[] = {"Disc", "Display", "Audio", "Controls", "Memory cards", "Advanced"};
+/* Appended after the six original pages (issue #34): one auto-rendered page per registry section. */
+constexpr const char *registry_page_labels[] = {"Touch", "Motion", "Display / Renderer", "Audio options", "Disc / About"};
 
 // A path as the UTF-8 text the config, SDL and ImGui take: on Windows a path's native form is UTF-16 (wchar_t), and string() would
 // use the ANSI code page (m7-winwindow1); on POSIX the native form is already the bytes.
@@ -134,7 +138,8 @@ enum class Target {
     Disc, Display, Audio, Controls, Cards, Advanced, Browse, DiscFile,
     ScaleUp, Fullscreen, Filter, Fit, Monitor, Latency, Volume, Mute,
     Key, Pad, KeyDefault, ResetAll, Card1, Card2, Card2Path, Renderer, Software, Skip,
-    Start, Quit, Escape, Close, QuitEvent, ReleaseDialog, CaptureKey, CapturePad, Count
+    Start, Quit, Escape, Close, QuitEvent, ReleaseDialog, CaptureKey, CapturePad,
+    TouchPage, MotionPage, DisplayAllPage, AudioAllPage, SystemPage, TouchEnabled, MotionEnabled, ResetAllSettings, Count
 };
 
 // Demo scripts drive real ImGui mouse/key input over multiple frames. Widget rectangles are
@@ -169,7 +174,11 @@ public:
         else if (std::strcmp(mode, "keyboard") == 0 || std::strcmp(mode, "gamepad") == 0) {
             steps = {Target::Display, Target::Start};
             navigation = std::strcmp(mode, "keyboard") == 0 ? ImGuiKey_Tab : ImGuiKey_GamepadDpadDown;
-        } else
+        } else if (std::strcmp(mode, "settings-pages") == 0)
+            steps = {Target::TouchPage, Target::MotionPage, Target::DisplayAllPage, Target::AudioAllPage,
+                     Target::SystemPage, Target::ResetAllSettings, Target::TouchPage, Target::TouchEnabled,
+                     Target::MotionPage, Target::MotionEnabled, Target::Start};
+        else
             invalid = true;
 #endif
     }
@@ -416,13 +425,31 @@ public:
                             (save_error.empty() ? 2 : 5) * ImGui::GetStyle().ItemSpacing.y;
         const float height = std::max(unit, ImGui::GetContentRegionAvail().y - footer);
         ImGui::BeginChild("Pages", ImVec2(unit * 10, height), ImGuiChildFlags_NavFlattened);
+        const float nav_height = unit * 1.22f;   /* 11 sections fit the original 800x660 window */
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 2.0f));
         for (size_t i = 0; i < std::size(pages); ++i) {
-            if (ImGui::Selectable(pages[i], page == static_cast<Page>(i), 0, ImVec2(0, unit * 1.65f))) {
+            if (ImGui::Selectable(pages[i], page == static_cast<Page>(i), 0, ImVec2(0, nav_height))) {
                 page = static_cast<Page>(i);
                 capture = -1;
             }
             script.track(static_cast<Target>(i));
         }
+        constexpr Target registry_targets[] = {Target::TouchPage, Target::MotionPage, Target::DisplayAllPage,
+                                               Target::AudioAllPage, Target::SystemPage};
+        for (size_t i = 0; i < std::size(registry_page_labels); ++i) {
+            const int section = static_cast<int>(i);
+            const PcSettingSectionDescriptor *desc = pc_settings_section(section);
+            const char *label = desc != nullptr ? desc->title : registry_page_labels[i];
+            const Page target = static_cast<Page>(static_cast<int>(Page::Touch) + static_cast<int>(i));
+            ImGui::PushID(static_cast<int>(Page::Touch) + static_cast<int>(i));
+            if (ImGui::Selectable(label, page == target, 0, ImVec2(0, nav_height))) {
+                page = target;
+                capture = -1;
+            }
+            script.track(registry_targets[i]);
+            ImGui::PopID();
+        }
+        ImGui::PopStyleVar();
         ImGui::EndChild();
         ImGui::SameLine();
         ImGui::BeginChild("Settings", ImVec2(0, height), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
@@ -433,6 +460,12 @@ public:
         case Page::Controls: draw_controls(script); break;
         case Page::Cards: draw_cards(script); break;
         case Page::Advanced: draw_advanced(script); break;
+        case Page::Touch: draw_registry_section(PC_SETTING_SECTION_TOUCH, script); break;
+        case Page::Motion: draw_registry_section(PC_SETTING_SECTION_MOTION, script); break;
+        case Page::DisplayAll: draw_registry_section(PC_SETTING_SECTION_DISPLAY, script); break;
+        case Page::AudioAll: draw_registry_section(PC_SETTING_SECTION_AUDIO, script); break;
+        case Page::System: draw_registry_section(PC_SETTING_SECTION_SYSTEM, script); break;
+        case Page::Count: break;
         }
 #ifdef PC_LAUNCHER_TEST
         // the most any page has overflowed its area so far, in pixels (0: every page fits without scrolling)
@@ -720,6 +753,168 @@ private:
                    : "text";
         SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "MML_LAUNCHER_TEST_HEADING", heading.c_str(), true);
 #endif
+    }
+
+    static bool setting_bool(const char *text) {
+        return text != nullptr && (std::strcmp(text, "1") == 0 || std::strcmp(text, "true") == 0);
+    }
+
+    void setting_error(const PcSettingDescriptor &d, const char *value) {
+        save_error = std::string("Could not apply ") + d.ini_section + "." + d.key + " = " + value;
+    }
+
+    void draw_registry_setting(const PcSettingDescriptor &d, Script &script) {
+        char value[256] = "";
+        (void)script;
+        ImGui::PushID(d.key);
+        if (d.kind == PC_SETTING_KIND_ACTION) {
+            ImGui::TextUnformatted(d.group);
+            if (ImGui::Button(d.label, ImVec2(std::max(ImGui::CalcTextSize(d.label).x + 24.0f, 140.0f), 0))) {
+                if (d.action == PC_SETTING_ACTION_RECENTER_MOTION) {
+                    message = "Motion recenter is available on iPhone/iPad while the motion sensor is active.";
+                } else if (d.action == PC_SETTING_ACTION_REPLACE_DISC) {
+                    page = Page::Disc;
+                    message = "Choose or import the disc image on the Disc page.";
+                }
+            }
+            text_wrapped(d.help);
+            ImGui::Spacing();
+            ImGui::PopID();
+            return;
+        }
+        if (pc_settings_get(&config, static_cast<int>(&d - pc_settings_at(0)), value, sizeof(value)) != 0)
+            std::snprintf(value, sizeof(value), "%s", d.default_value ? d.default_value : "");
+        ImGui::PushID(d.label);
+        if (d.kind == PC_SETTING_KIND_BOOL) {
+            bool on = setting_bool(value);
+            if (ImGui::Checkbox(d.label, &on)) {
+                const char *next = on ? "1" : "0";
+                if (pc_settings_set(&config, static_cast<int>(&d - pc_settings_at(0)), next) != 0)
+                    setting_error(d, next);
+            }
+            if (d.section == PC_SETTING_SECTION_TOUCH && std::strcmp(d.key, "enabled") == 0)
+                script.track(Target::TouchEnabled);
+            if (d.section == PC_SETTING_SECTION_MOTION && std::strcmp(d.key, "enabled") == 0)
+                script.track(Target::MotionEnabled);
+            if (d.apply == PC_SETTING_APPLY_RESTART)
+                ImGui::SameLine(), ImGui::TextDisabled("(restart)");
+        } else if (d.kind == PC_SETTING_KIND_ENUM) {
+            int current = 0;
+            for (int i = 0; i < d.choice_count; ++i)
+                if (std::strcmp(d.choices[i], value) == 0) current = i;
+            std::vector<const char *> labels;
+            labels.reserve(static_cast<size_t>(d.choice_count));
+            for (int i = 0; i < d.choice_count; ++i) labels.push_back(d.choices[i]);
+            ImGui::SetNextItemWidth(std::max(180.0f, ImGui::GetContentRegionAvail().x - 120.0f));
+            if (d.choice_count > 0 && ImGui::Combo(d.label, &current, labels.data(), d.choice_count)) {
+                if (pc_settings_set(&config, static_cast<int>(&d - pc_settings_at(0)), d.choices[current]) != 0)
+                    setting_error(d, d.choices[current]);
+            }
+            if (d.apply == PC_SETTING_APPLY_RESTART)
+                ImGui::SameLine(), ImGui::TextDisabled("(restart)");
+        } else if (d.kind == PC_SETTING_KIND_INT || d.kind == PC_SETTING_KIND_FLOAT) {
+            ImGui::PushID("value");
+            if (d.kind == PC_SETTING_KIND_INT) {
+                int current = std::atoi(value);
+                char format[64];
+                std::snprintf(format, sizeof(format), "%%d%s%s", d.unit && d.unit[0] ? " " : "", d.unit ? d.unit : "");
+                bool changed = false;
+                if (d.min < d.max) {
+                    ImGui::SetNextItemWidth(std::max(180.0f, ImGui::GetContentRegionAvail().x - 40.0f));
+                    changed = ImGui::SliderInt(d.label, &current, d.min, d.max, format, ImGuiSliderFlags_AlwaysClamp);
+                    if (changed && d.step > 1) {
+                        int base = d.min >= 0 ? d.min : 0;
+                        current = base + ((current - base + d.step / 2) / d.step) * d.step;
+                        if (current < d.min) current = d.min;
+                        if (current > d.max) current = d.max;
+                    }
+                } else {
+                    ImGui::SetNextItemWidth(180.0f);
+                    changed = ImGui::InputInt(d.label, &current);
+                    if (current < d.min) current = d.min;
+                    if (current > d.max) current = d.max;
+                }
+                if (changed) {
+                    char next[32];
+                    std::snprintf(next, sizeof(next), "%d", current);
+                    if (pc_settings_set(&config, static_cast<int>(&d - pc_settings_at(0)), next) != 0)
+                        setting_error(d, next);
+                }
+                if (d.apply == PC_SETTING_APPLY_RESTART)
+                    ImGui::SameLine(), ImGui::TextDisabled("(restart)");
+            } else {
+                float current = static_cast<float>(std::atof(value));
+                const float lo = d.min == 0 && d.max == 0 ? 0.0f : static_cast<float>(d.min);
+                const float hi = d.min == 0 && d.max == 0 ? 1.0f : static_cast<float>(d.max);
+                ImGui::SetNextItemWidth(std::max(180.0f, ImGui::GetContentRegionAvail().x - 40.0f));
+                if (ImGui::SliderFloat(d.label, &current, lo, hi)) {
+                    char next[64];
+                    std::snprintf(next, sizeof(next), "%.6g", static_cast<double>(current));
+                    if (pc_settings_set(&config, static_cast<int>(&d - pc_settings_at(0)), next) != 0)
+                        setting_error(d, next);
+                }
+                if (d.apply == PC_SETTING_APPLY_RESTART)
+                    ImGui::SameLine(), ImGui::TextDisabled("(restart)");
+            }
+            ImGui::PopID();
+        } else {
+            char buffer[256];
+            std::snprintf(buffer, sizeof(buffer), "%s", value);
+            ImGui::SetNextItemWidth(std::max(180.0f, ImGui::GetContentRegionAvail().x - 40.0f));
+            if (ImGui::InputText(d.label, buffer, sizeof(buffer), ImGuiInputTextFlags_EnterReturnsTrue)) {
+                if (pc_settings_set(&config, static_cast<int>(&d - pc_settings_at(0)), buffer) != 0)
+                    setting_error(d, buffer);
+            }
+        }
+        if (d.help && *d.help) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            text_wrapped(d.help);
+            ImGui::PopStyleColor();
+        }
+        ImGui::Spacing();
+        ImGui::PopID();
+        ImGui::PopID();
+    }
+
+    void draw_registry_section(int section, Script &script) {
+        const PcSettingSectionDescriptor *desc = pc_settings_section(section);
+        if (desc == nullptr) return;
+        ImGui::PushFont(nullptr, 20.0f);
+        ImGui::TextUnformatted(desc->title);
+        ImGui::PopFont();
+        text_wrapped(desc->subtitle);
+        ImGui::Spacing();
+        if (ImGui::Button("Reset section")) {
+            if (pc_settings_reset_section(&config, section) != 0)
+                save_error = "Could not reset this section to defaults.";
+        }
+        if (section == PC_SETTING_SECTION_SYSTEM) {
+            ImGui::SameLine();
+            if (ImGui::Button("Reset all settings")) {
+                pc_settings_reset_all(&config);
+                capture = -1;
+            }
+            script.track(Target::ResetAllSettings);
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("Changes save when you press Start.");
+        ImGui::Spacing();
+        ImGui::Separator();
+        const char *group = nullptr;
+        for (int i = 0; i < pc_settings_count(); ++i) {
+            const PcSettingDescriptor *d = pc_settings_at(i);
+            if (d == nullptr || d->section != section) continue;
+            if (d->group != nullptr && d->group[0] && (group == nullptr || std::strcmp(group, d->group) != 0)) {
+                group = d->group;
+                ImGui::Spacing();
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.72f, 0.98f, 1.0f));
+                ImGui::TextUnformatted(group);
+                ImGui::PopStyleColor();
+                ImGui::Separator();
+            }
+            draw_registry_setting(*d, script);
+        }
+        (void)script;
     }
 
     void draw_audio(Script &script)

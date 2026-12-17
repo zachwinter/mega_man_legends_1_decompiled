@@ -25,7 +25,9 @@ FORBIDDEN_DIRS = ("disks/", "extract/", "asm/", "assets/", "build/", "expected/"
 FORBIDDEN_EXTS = {
     ".chd", ".bin", ".cue", ".iso", ".img", ".exe", ".xa", ".str", ".tim", ".vab", ".sep",
     ".mcd", ".mcr", ".srm", ".gme", ".vmp", ".psv", ".sstate", ".state", ".dump", ".elf", ".o", ".a",
+    ".mobileprovision", ".provisionprofile", ".p12", ".pfx", ".cer", ".p8", ".ipa", ".xcarchive",
 }
+FORBIDDEN_ARTIFACT_DIR_EXTS = {".xcarchive"}  # bundle folders whose contents must never be tracked
 ASM_EXTS = {".s"}
 ASM_ALLOWED_PREFIXES = ("tools/", "tests/")
 BINARY_ALLOWED_EXTS = set()  # nothing yet; add deliberately, never for game-derived files
@@ -154,6 +156,10 @@ def check_entry(mode, sha, path, limits=None):
         problems.append("lives in a directory reserved for game data or generated files")
     if ext in FORBIDDEN_EXTS:
         problems.append(f"has a forbidden extension ({ext})")
+    for part in PurePosixPath(path).parts:
+        if PurePosixPath(part).suffix.lower() in FORBIDDEN_ARTIFACT_DIR_EXTS:
+            problems.append(f"is inside a forbidden artifact folder ({part})")
+            break
     if ext in ASM_EXTS and not path.startswith(ASM_ALLOWED_PREFIXES):
         problems.append("is assembly outside tools/ or tests/ (game asm must stay generated)")
     size = int(git("cat-file", "-s", sha))

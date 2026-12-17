@@ -148,7 +148,7 @@ TREE = ["src/main/game.c", "src/main/game_80014AC0.c", "src/ovl/st05/text.c", "s
         "src/pc/gte/gte.c", "src/pc/gtetest/gtetest.c", "src/pc/gtetest/replay.c",
         "src/pc/cd/cd_image.c", "src/pc/cd/cd_drive.c", "src/pc/psyq/libcd.c", "src/pc/cdtest/cdtest.c",
         "src/pc/cdcheck/cdcheck.c", "src/pc/cd/xa.c", "src/pc/xatest/xatest.c", "src/pc/xacheck/xacheck.c",
-        "src/pc/xaplay/xaplay.c", "src/pc/runtime/clock.c", "src/pc/runtime/pad.c", "src/pc/psyq/libetc.c",
+        "src/pc/xaplay/xaplay.c", "src/pc/runtime/clock.c", "src/pc/runtime/motion_pad.c", "src/pc/runtime/pad.c", "src/pc/runtime/touch_pad.c", "src/pc/psyq/libetc.c",
         "src/pc/psyq/libapi.c", "src/pc/sdl/pad_sdl.c", "src/pc/padtest/padtest.c", "src/pc/padinput/padinput.c",
         "src/pc/data/chunk.c", "src/pc/data/datawalk.c", "src/pc/datatest/datatest.c", "src/pc/datacheck/datacheck.c",
         "src/pc/santest/santest.c", "src/pc/runtime/coro.c", "src/pc/psyq/libkernel.c", "src/pc/threadtest/threadtest.c",
@@ -203,8 +203,8 @@ def test_sources_are_split_into_game_runtime_and_selftest(tmp_path):
                        "src/pc/data/datawalk.c", "src/pc/gpu/cap_policy.c", "src/pc/gpu/display.c", "src/pc/gpu/framedump.c", "src/pc/gpu/gpu_classic.c", "src/pc/gpu/gpu_soft.c", "src/pc/gpu/png.c", "src/pc/gte/gte.c", "src/pc/psyq/libapi.c", "src/pc/psyq/libcard.c", "src/pc/psyq/libcd.c",
                        "src/pc/psyq/libetc.c", "src/pc/psyq/libgpu.c", "src/pc/psyq/libgte.c", "src/pc/psyq/libkernel.c", "src/pc/psyq/libsnd.c", "src/pc/psyq/libspu.c", "src/pc/psyq/libsys.c",
                        "src/pc/runtime/clock.c",
-                       "src/pc/runtime/coro.c", "src/pc/runtime/missing.c", "src/pc/runtime/pad.c", "src/pc/runtime/ps1ram.c",
-                       "src/pc/runtime/r4.c", "src/pc/spu/adpcm.c", "src/pc/spu/adsr.c", "src/pc/spu/mix.c", "src/pc/spu/reverb.c", "src/pc/spu/spu_ram.c",
+                       "src/pc/runtime/coro.c", "src/pc/runtime/missing.c", "src/pc/runtime/motion_pad.c", "src/pc/runtime/pad.c", "src/pc/runtime/ps1ram.c",
+                       "src/pc/runtime/r4.c", "src/pc/runtime/touch_pad.c", "src/pc/spu/adpcm.c", "src/pc/spu/adsr.c", "src/pc/spu/mix.c", "src/pc/spu/reverb.c", "src/pc/spu/spu_ram.c",
                        "src/pc/spu/voice.c"]
     assert libgtetest == ["src/pc/libgtetest/libgtetest.c"] and "src/pc/libgtetest/libgtetest.c" not in runtime
     assert sndtest == ["src/pc/sndtest/sndtest.c"] and "src/pc/sndtest/sndtest.c" not in runtime
@@ -292,9 +292,11 @@ def test_archives_hold_the_right_objects(tmp_path):
         "build/pc/obj/src/pc/runtime/clock.o",
         "build/pc/obj/src/pc/runtime/coro.o",
         "build/pc/obj/src/pc/runtime/missing.o",
+        "build/pc/obj/src/pc/runtime/motion_pad.o",
         "build/pc/obj/src/pc/runtime/pad.o",
         "build/pc/obj/src/pc/runtime/ps1ram.o",
         "build/pc/obj/src/pc/runtime/r4.o",
+        "build/pc/obj/src/pc/runtime/touch_pad.o",
         "build/pc/obj/src/pc/spu/adpcm.o",
         "build/pc/obj/src/pc/spu/adsr.o",
         "build/pc/obj/src/pc/spu/mix.o",
@@ -881,8 +883,9 @@ def test_ninja_accepts_the_file_and_plans_every_object(tmp_path):
     (bd / "build.ninja").write_text(text.replace("  pool = console\n", ""))
     r = subprocess.run(["ninja", "-n", "-f", "build/pc/build.ninja"], cwd=tmp_path, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr + r.stdout
-    # 69 = 67 + the release pc_game's own 2 objects (m7-relpath1: obj-release/, -DPC_RELEASE) and the new cap_policy.c
-    assert r.stdout.count("CC ") == 69 and "OVL st05" in r.stdout and "CLOSURE" in r.stdout and "LINK build/pc/pc_game" in r.stdout and "LINK build/pc/release/pc_game" in r.stdout and "LINK build/pc/pc_selftest" in r.stdout and "SDL3" in r.stdout
+    # 71 = 67 + the release pc_game's own 2 objects (m7-relpath1: obj-release/, -DPC_RELEASE), cap_policy.c,
+    # motion_pad.c and touch_pad.c
+    assert r.stdout.count("CC ") == 71 and "OVL st05" in r.stdout and "CLOSURE" in r.stdout and "LINK build/pc/pc_game" in r.stdout and "LINK build/pc/release/pc_game" in r.stdout and "LINK build/pc/pc_selftest" in r.stdout and "SDL3" in r.stdout
     assert "LINK build/pc/pc_gputest" in r.stdout and "LINK build/pc/pc_gpusoft" in r.stdout
     assert "LINK build/pc/pc_gtetest" in r.stdout
 
@@ -1503,7 +1506,7 @@ LAUNCHER_IMGUI = ("tools/imgui/imgui", "tools/imgui/imgui_draw", "tools/imgui/im
                   "tools/imgui/backends/imgui_impl_sdl3", "tools/imgui/backends/imgui_impl_sdlrenderer3")
 LAUNCHER_TREE = [*TREE, "src/pc/launcher/launcher.cpp", "src/pc/launcher/demo.cpp",
                  "src/pc/launcher/desktop_install.cpp", "src/pc/launcher/desktop_entry.cpp",
-                 "src/pc/game/user_config.c", "src/pc/game/user_paths.c"]
+                 "src/pc/game/user_config.c", "src/pc/game/user_paths.c", "src/pc/game/settings_registry.c"]
 
 
 def test_darwin_launcher_builds_imgui_with_clang_and_skips_desktop_install(tmp_path):
@@ -1647,6 +1650,7 @@ def test_darwin_metal_presenter_objcxx_shader_and_weak_framework_wiring(tmp_path
         cmd = text.split(f"rule {rule}\n", 1)[1].split("\nrule ", 1)[0]
         assert "-framework Metal" in cmd and "-framework Foundation" in cmd and "-framework QuartzCore" in cmd, rule
         assert "-Wl,-weak_framework,MetalFX" in cmd, rule
+        assert "-framework CoreMotion" not in cmd, rule
     # No Linux linker constructs on Darwin.
     assert "--gc-sections" not in text and "-static-libstdc++" not in text
 
@@ -1764,3 +1768,114 @@ def test_configure_pc_main_default_build_dirs_for_arch(tmp_path, monkeypatch):
     assert (root / "build/pc-universal/arm64/build.ninja").is_file()
     assert (root / "build/pc-universal/x86_64/build.ninja").is_file()
     assert configure_pc.main(["--platform", "linux", "--arch", "arm64"]) == 2
+
+
+# --- iOS build path (issue #25) -----------------------------------------------------------------------------------------
+
+def _ios_monkeypatch(monkeypatch):
+    monkeypatch.setattr(configure_pc, "resolve_ios_sysroot", lambda sdk: f"/fake/{sdk}.sdk")
+    monkeypatch.setattr(configure_pc, "host_c_compiler", lambda platform=None, env=None: "clang")
+    monkeypatch.setattr(configure_pc, "host_cxx_compiler", lambda platform=None, env=None: "clang++")
+
+
+def ios_generate(tmp_path, monkeypatch, sdk="iphonesimulator"):
+    _ios_monkeypatch(monkeypatch)
+    files = list(dict.fromkeys([*LAUNCHER_TREE, "src/pc/gpu/metal/metal_presenter.mm",
+                                "src/pc/gpu/metal/metal_gpu.mm", "src/pc/gpu/metal/presenter.metal",
+                                "src/pc/gpu/metal/upscaler.metal", "src/pc/gpu/metal/gpu.metal",
+                                "tools/imgui/imgui.cpp"]))
+    build = "build/ios-sim" if sdk == "iphonesimulator" else "build/ios-device"
+    out = io.StringIO()
+    outputs = configure_pc.generate(make_tree(tmp_path, files), build, fake_flags, "build/us/main.elf", out,
+                                    platform="ios", ios_sdk=sdk)
+    return out.getvalue(), outputs, build
+
+
+def test_ios_simulator_generation_uses_ios_flags_metal_and_no_desktop_targets(tmp_path, monkeypatch):
+    text, outputs, build = ios_generate(tmp_path, monkeypatch, "iphonesimulator")
+    flat = unwrap(text)
+    e = edges(text)
+    game = e[f"{build}/obj/src/main/game.o"][2]["cflags"].split()
+    assert "-DPC_IOS=1" in game and "-mmacosx-version-min=11.0" not in game
+    assert game[game.index("-arch") + 1] == "arm64"
+    assert game[game.index("-target") + 1] == "arm64-apple-ios16.0-simulator"
+    assert game[game.index("-isysroot") + 1] == "/fake/iphonesimulator.sdk"
+    # the app is the release-style entry: no desktop root define/launcher, but the SDL3 headers for SDL_main.h.
+    main_flags = e[f"{build}/obj/src/pc/game/pc_main.o"][2]["cflags"].split()
+    assert "-DPC_RELEASE" in main_flags and "-DPC_IOS=1" in main_flags
+    assert not any(f.startswith("-DPC_REPO_ROOT") for f in main_flags) and "-DPC_GAME_LAUNCHER" not in main_flags
+    assert f"-I{build}/sdl3/install/include" in main_flags
+    assert f"{build}/sdl3/install/include/SDL3/SDL.h" in e[f"{build}/obj/src/pc/game/pc_main.o"][1]
+    # Metal presenter and shaders use the iOS Simulator SDK; MetalFX is not linked on the simulator.
+    mm = e[f"{build}/obj/src/pc/gpu/metal/metal_presenter.o"][2]["objcxxflags"].split()
+    assert "-std=gnu++17" in mm and "-target" in mm and mm[mm.index("-target") + 1] == "arm64-apple-ios16.0-simulator"
+    metal_rule = text.split("rule metallib\n", 1)[1].split("\nrule ", 1)[0]
+    assert "build_metal_shader.py --sdk iphonesimulator $in $out" in metal_rule
+    assert e[f"{build}/presenter.metallib"][0] == "metallib"
+    pcg = e[f"{build}/pc_game"]
+    link_rule = unwrap(text.split("rule linkpcgame\n", 1)[1].split("\nrule ", 1)[0])
+    assert "-framework UIKit" in link_rule and "-framework Metal" in link_rule
+    assert "-framework Foundation" in link_rule and "-framework QuartzCore" in link_rule
+    assert "-framework AVFoundation" in link_rule and "-framework UniformTypeIdentifiers" in link_rule
+    assert "-framework CoreMotion" in link_rule
+    assert "-Wl,-weak_framework,MetalFX" not in link_rule
+    assert f"--ios-sdk iphonesimulator --deployment-target 16.0" in flat
+    assert "macho_arena.py $out" in link_rule
+    # Dear ImGui is built for iOS but not linked into the app; the desktop programs and release twin are not built.
+    assert f"{build}/libimgui.a" in e
+    imgui_flags = e[f"{build}/obj/tools/imgui/imgui.o"][2]["cxxflags"].split()
+    assert "-std=c++17" in imgui_flags and imgui_flags[imgui_flags.index("-arch") + 1] == "arm64"
+    assert "pc_selftest" not in e and "pc_launcher_demo" not in e and "pc_desktop_entry" not in e
+    assert f"{build}/release/pc_game" not in e and "pc_functest" not in flat
+    assert pcg[0] == "linkpcgame" and pcg[2]["driver"] == "clang++"
+    assert all(o.startswith(build + "/") for o in outputs)
+
+
+def test_ios_device_generation_uses_device_triple_and_weak_metalfx(tmp_path, monkeypatch):
+    text, _, build = ios_generate(tmp_path, monkeypatch, "iphoneos")
+    flat = unwrap(text)
+    e = edges(text)
+    game = e[f"{build}/obj/src/main/game.o"][2]["cflags"].split()
+    assert game[game.index("-target") + 1] == "arm64-apple-ios16.0"
+    assert game[game.index("-isysroot") + 1] == "/fake/iphoneos.sdk"
+    for rule in ("linkpcgame",):
+        cmd = unwrap(text.split(f"rule {rule}\n", 1)[1].split("\nrule ", 1)[0])
+        assert "-framework UIKit" in cmd and "-framework AVFoundation" in cmd and "-Wl,-weak_framework,MetalFX" in cmd
+        assert "-framework UniformTypeIdentifiers" in cmd and "-framework Metal" in cmd
+        assert "-framework Foundation" in cmd and "-framework QuartzCore" in cmd
+        assert "-framework CoreMotion" in cmd
+    assert "--ios-sdk iphoneos --deployment-target 16.0" in flat
+    assert "build_metal_shader.py --sdk iphoneos $in $out" in flat
+
+
+def test_ios_generation_refuses_desktop_only_options(tmp_path, monkeypatch):
+    _ios_monkeypatch(monkeypatch)
+    root = make_tree(tmp_path, [*TREE, "tools/imgui/imgui.cpp"])
+    for kwargs in ({"sanitize": True}, {"callmap": True}):
+        out = io.StringIO()
+        with pytest.raises(configure_pc.SetupError, match="iOS build is not supported"):
+            configure_pc.generate(root, "build/ios-sim", fake_flags, "build/us/main.elf", out, platform="ios",
+                                  ios_sdk="iphonesimulator", **kwargs)
+    assert configure_pc.normalize_platform("ios") == "ios"
+    assert configure_pc.normalize_arch("ios") == "arm64"
+    with pytest.raises(configure_pc.SetupError, match="unsupported iOS architecture"):
+        configure_pc.normalize_arch("ios", "x86_64")
+
+
+def test_ios_resolve_sysroot_rejects_an_unknown_sdk():
+    with pytest.raises(configure_pc.SetupError, match="unsupported iOS SDK"):
+        configure_pc.resolve_ios_sysroot("macosx")
+
+
+def test_ios_main_default_build_dirs_and_sdk_argument(tmp_path, monkeypatch):
+    root = make_tree(tmp_path, [*TREE, "tools/imgui/imgui.cpp"])
+    (root / "build" / "us").mkdir(parents=True)
+    (root / "build" / "us" / "main.elf").write_text("")
+    monkeypatch.setattr(configure_pc, "ROOT", root)
+    monkeypatch.setattr(configure_pc.pc_check, "gcc_flags", lambda r, rel: fake_flags(rel))
+    _ios_monkeypatch(monkeypatch)
+    assert configure_pc.main(["--platform", "ios"]) == 0
+    assert (root / "build/ios-sim/build.ninja").is_file()
+    assert configure_pc.main(["--platform", "ios", "--ios-sdk", "iphoneos"]) == 0
+    assert (root / "build/ios-device/build.ninja").is_file()
+    assert configure_pc.main(["--platform", "darwin", "--ios-sdk", "iphoneos"]) == 2

@@ -29,10 +29,11 @@ typedef struct {
     uint64_t recommended_working_set;
     uint32_t max_texture_dim;       /* conservative 2D texture limit used by the R1 scale policy */
     int max_gpu_scale;              /* conservative R1 gpu_scale cap, 1..8 */
+    int default_gpu_scale;          /* conservative default R1 gpu_scale (4 desktop, 2 iPhone, 3 iPad) */
     char scale_reason[64];          /* why the cap is conservative, or empty */
     int metal_fx_spatial;           /* MTLFXSpatialScalerDescriptor supportsDevice: */
     int metal_fx_temporal;          /* MTLFXTemporalScalerDescriptor supportsDevice: */
-    int metal_fx_temporal_reactive; /* MetalFX Temporal reactive mask (macOS 14.4+; weak availability check) */
+    int metal_fx_temporal_reactive; /* MetalFX Temporal reactive mask (macOS 14.4+ / iOS 17.4+) */
     char reason[256];               /* why unavailable, or why MetalFX is off */
 } PcMetalCaps;
 
@@ -40,8 +41,9 @@ typedef struct {
 void pc_metal_query_caps(PcMetalCaps *out);
 int pc_metal_available(void);
 /* Upscaler capability/choice snapshot for the Metal presenter path (issue #19): FSR 1 is the on-device MSL pass;
- * MetalFX Spatial is available only on macOS 13+ with supportsDevice:; FSR 2.3/3.1, MetalFX Temporal and DLSS are
- * listed greyed with their reasons (docs/design-2.0/renderer-macos.md). Callable without a window; never fails. */
+ * MetalFX Spatial/Temporal need macOS 13+ / iOS 16+ with supportsDevice: (iOS Simulator SDK has no MetalFX
+ * framework, so the simulator build greys them); FSR 2.3/3.1, MetalFX Temporal and DLSS are listed greyed with
+ * their reasons (docs/design-2.0/renderer-macos.md). Callable without a window; never fails. */
 void pc_metal_query_upscaler_caps(PcUpscalerCaps *out, PcUpscaler selected, PcUpscalerQuality quality);
 
 /* Creates the CAMetalLayer view on an SDL_WINDOW_METAL window through SDL_Metal_CreateView/GetLayer, its render
@@ -80,6 +82,11 @@ void pc_metal_presenter_temporal_jitter_ps1(const PcMetalPresenter *p, const PcD
                                             double jy, double *ps1_x, double *ps1_y);
 /* P6 diagnostics: whether the created temporal scaler could enable the reactive mask (macOS 14.4+). */
 int pc_metal_presenter_temporal_reactive_mask(const PcMetalPresenter *p);
+/* Lifecycle suspend/resume (issue #26): suspended releases any pending drawable/command buffer and makes render/
+ * present no-ops until resumed; resume releases stale state and resyncs the drawable size for the next frame. */
+void pc_metal_presenter_set_suspended(PcMetalPresenter *p, int suspended);
+/* Drops the software-path RGBA upload scratch buffer (rebuilt on demand) for an iOS memory warning. */
+void pc_metal_presenter_low_memory(PcMetalPresenter *p);
 /* Commits the command buffer encoded by render and presents its drawable; waits only until scheduled. 0 or -1. */
 int pc_metal_presenter_present(PcMetalPresenter *p, char *err, size_t err_size);
 const char *pc_metal_presenter_device(const PcMetalPresenter *p);

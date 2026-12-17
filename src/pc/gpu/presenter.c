@@ -230,16 +230,16 @@ void pc_upscaler_caps_init(PcUpscalerCaps *out, PcUpscaler selected, PcUpscalerQ
 #ifdef __APPLE__
     caps_entry(out, PC_UPSCALER_FSR1, "fsr1", "FSR 1", 1, 1, "");
 #else
-    caps_entry(out, PC_UPSCALER_FSR1, "fsr1", "FSR 1", 1, 0, "needs the Metal presenter (macOS only)");
+    caps_entry(out, PC_UPSCALER_FSR1, "fsr1", "FSR 1", 1, 0, "needs the Metal presenter (macOS/iOS only)");
 #endif
     caps_entry(out, -1, "fsr2.3", "FSR 2.3", 0, 0,
                "requires the Vulkan renderer (AMD FSR has no Metal/macOS backend; not in this build)");
     caps_entry(out, -1, "fsr3.1", "FSR 3.1", 0, 0,
                "requires the Vulkan renderer (AMD FSR has no Metal/macOS backend; not in this build)");
     caps_entry(out, PC_UPSCALER_METALFX_SPATIAL, "metalfx-spatial", "MetalFX Spatial", 1, 0,
-               "needs the Metal presenter and macOS 13 or later");
+               "needs the Metal presenter and macOS 13 / iOS 16 or later");
     caps_entry(out, PC_UPSCALER_METALFX_TEMPORAL, "metalfx-temporal", "MetalFX Temporal", 1, 0,
-               "needs the Metal GPU renderer with R1/R2 and macOS 13 or later");
+               "needs the Metal GPU renderer with R1/R2 and macOS 13 / iOS 16 or later");
     caps_entry(out, -1, "dlss", "DLSS", 0, 0,
                "needs an NVIDIA RTX graphics card (not available on macOS)");
 }

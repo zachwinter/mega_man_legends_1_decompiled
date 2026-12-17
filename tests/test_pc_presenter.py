@@ -161,9 +161,11 @@ static void test_upscaler(void) {
     CHECK(!ce->available && strstr(ce->reason, "macOS") != NULL);
 #endif
     ce = pc_upscaler_caps_entry_const(&caps, PC_UPSCALER_METALFX_SPATIAL);
-    CHECK(ce != NULL && ce->selectable && !ce->available && strstr(ce->reason, "macOS 13") != NULL);
+    CHECK(ce != NULL && ce->selectable && !ce->available && strstr(ce->reason, "macOS 13") != NULL &&
+          strstr(ce->reason, "iOS 16") != NULL);
     ce = pc_upscaler_caps_entry_const(&caps, PC_UPSCALER_METALFX_TEMPORAL);
-    CHECK(ce != NULL && ce->selectable && !ce->available && strstr(ce->reason, "macOS 13") != NULL);
+    CHECK(ce != NULL && ce->selectable && !ce->available && strstr(ce->reason, "macOS 13") != NULL &&
+          strstr(ce->reason, "iOS 16") != NULL);
     CHECK(strstr(pc_upscaler_caps_entry_const(&caps, PC_UPSCALER_OFF)->label, "Off") != NULL);
     pc_upscaler_caps_init(&caps, PC_UPSCALER_METALFX_TEMPORAL, PC_UPSCALER_QUALITY_PERFORMANCE);
     CHECK(caps.selected == PC_UPSCALER_METALFX_TEMPORAL && caps.quality_fixed == 0 && caps.quality_reason[0] != 0);

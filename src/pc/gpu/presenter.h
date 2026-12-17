@@ -135,6 +135,7 @@ typedef struct {
     unsigned long long recommended_working_set;
     unsigned int max_texture_dim;
     int max_gpu_scale;                  /* conservative R1 gpu_scale cap, 1..8 (0 = not probed) */
+    int default_gpu_scale;              /* conservative default R1 gpu_scale when unset (0 = not probed) */
     char gpu_scale_reason[64];
 } PcUpscalerCaps;
 

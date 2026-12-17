@@ -89,6 +89,7 @@ struct PcAudioOut {
     int ring_on;                /* 1: puts go to the ring (a device, or the test rings of pc_audio_test_open_ring/_drc) */
     int drc_test;               /* 1: pc_audio_test_open_drc's ring, pulled by pc_audio_test_pull */
     int device_opened;          /* 1: a device was opened (the exit line's output part) */
+    int suspended;              /* 1 while the lifecycle/audio interruption has paused the output */
     u32 target;                 /* the trough target; cap 4 x target, prefill target + DRC_PREFILL_EXTRA */
     u32 cap;
     AudioRing ring;
@@ -328,6 +329,12 @@ static void SDLCALL device_pull(void *userdata, SDL_AudioStream *stream, int add
 static int open_device(PcAudioOut *out, float gain, char *warn, size_t warn_size) {
     SDL_AudioSpec spec;
 
+#ifdef PC_IOS
+    /* SDL's CoreAudio backend reads this hint when it configures AVAudioSession; keep playback (silent switch
+     * ignored) and no mixing with other apps. pc_ios_audio_session_start below registers our observers before
+     * SDL's own interruption listener. */
+    SDL_SetHintWithPriority(SDL_HINT_AUDIO_CATEGORY, "playback", SDL_HINT_DEFAULT);
+#endif
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         set_err(warn, warn_size, "SDL audio: %s", SDL_GetError());
         return -1;
@@ -335,14 +342,27 @@ static int open_device(PcAudioOut *out, float gain, char *warn, size_t warn_size
     spec.format = SDL_AUDIO_S16;
     spec.channels = 2;
     spec.freq = (int)PC_SOUND_RATE;
+#ifdef PC_IOS
+    if (pc_ios_audio_session_start() != 0) {
+        fprintf(stderr, "pc_game: ios audio: AVAudioSession setup failed; the run goes on with SDL's session\n");
+    }
+#endif
     out->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, device_pull, out);
     if (out->stream == NULL) {
         set_err(warn, warn_size, "cannot open the audio device: %s", SDL_GetError());
+#ifdef PC_IOS
+        pc_ios_audio_session_stop();
+#endif
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return -1;
     }
     out->ring_on = 1;
     out->device_opened = 1;
+#ifdef PC_IOS
+    if (pc_ios_audio_session_set_active(1) != 0) {
+        fprintf(stderr, "pc_game: ios audio: AVAudioSession activation failed\n");
+    }
+#endif
     if ((gain != 1.0f && !SDL_SetAudioStreamGain(out->stream, gain)) ||
         !SDL_ResumeAudioStreamDevice(out->stream)) {
         set_err(warn, warn_size, "cannot start the audio device: %s", SDL_GetError());
@@ -350,6 +370,9 @@ static int open_device(PcAudioOut *out, float gain, char *warn, size_t warn_size
         out->stream = NULL;
         out->ring_on = 0;
         out->device_opened = 0;
+#ifdef PC_IOS
+        pc_ios_audio_session_stop();
+#endif
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return -1;
     }
@@ -378,6 +401,9 @@ static void close_device(PcAudioOut *out) {
     if (out->stream != NULL) {
         SDL_DestroyAudioStream(out->stream); /* stops the callback before it returns */
         out->stream = NULL;
+#ifdef PC_IOS
+        pc_ios_audio_session_stop();
+#endif
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
     }
     out->ring_on = 0;
@@ -610,6 +636,83 @@ void pc_audio_test_pause(PcAudioOut *out, int paused) {
     } else {
         (void)SDL_ResumeAudioStreamDevice(out->stream);
     }
+}
+
+/* Drops everything queued in the ring and returns the device side's rate control to its start state, so a resumed
+ * stream waits for the fresh prefill/fade instead of playing stale audio or jumping through a stale control window. */
+static void reset_ring_and_drc(PcAudioOut *out) {
+    AudioRing *ring = &out->ring;
+    Drc *d = &out->drc;
+    uint64_t head = atomic_load_explicit(&ring->head, memory_order_acquire);
+
+    /* The producer is the game thread; tail moves to head so the queued frames count as taken by the device side
+     * (frames_in = frames_device + queued + dropped stays true). */
+    atomic_store_explicit(&ring->tail, head, memory_order_release);
+    d->state = DRC_START;
+    d->block_left = 0;
+    d->ramp = 0;
+    d->nblocks = 0;
+    memset(d->fills, 0, sizeof(d->fills));
+    d->fill_pos = 0;
+    d->frac = 0.0;
+    d->rate_i = 1.0;
+    d->ratio = 1.0;
+    memset(d->hist, 0, sizeof(d->hist));
+    d->fill_sum = 0;
+    d->fill_blocks = 0;
+    d->steady_blocks = 0;
+    d->ratio_sum = 0.0;
+    atomic_store_explicit(&d->rmin_ppm, 0, memory_order_relaxed);
+    atomic_store_explicit(&d->rmax_ppm, 0, memory_order_relaxed);
+    atomic_store_explicit(&d->r_ppm, 0, memory_order_relaxed);
+    atomic_store_explicit(&d->rmean_ppm, 0, memory_order_relaxed);
+    atomic_store_explicit(&d->steady_min_ppm, 0, memory_order_relaxed);
+    atomic_store_explicit(&d->steady_max_ppm, 0, memory_order_relaxed);
+    atomic_store_explicit(&d->fill_mean, 0, memory_order_relaxed);
+    atomic_store_explicit(&d->fill_max, 0, memory_order_relaxed);
+}
+
+void pc_audio_set_suspended(PcAudioOut *out, int suspended) {
+    int on = suspended != 0;
+
+    if (out == NULL || out->suspended == on) {
+        return;
+    }
+    out->suspended = on;
+    if (out->stream != NULL) {
+        if (on) {
+            (void)SDL_PauseAudioStreamDevice(out->stream);
+            if (SDL_LockAudioStream(out->stream)) {
+                reset_ring_and_drc(out);
+                SDL_UnlockAudioStream(out->stream);
+            } else {
+                reset_ring_and_drc(out);
+            }
+            (void)SDL_ClearAudioStream(out->stream);
+        } else {
+            if (SDL_LockAudioStream(out->stream)) {
+                reset_ring_and_drc(out);
+                SDL_UnlockAudioStream(out->stream);
+            } else {
+                reset_ring_and_drc(out);
+            }
+            (void)SDL_ClearAudioStream(out->stream);
+            if (!SDL_ResumeAudioStreamDevice(out->stream)) {
+                fprintf(stderr, "pc_game: audio: resume after suspend: %s\n", SDL_GetError());
+            }
+        }
+    } else if (out->ring_on) {
+        reset_ring_and_drc(out);
+    }
+}
+
+int pc_audio_set_gain(PcAudioOut *out, float gain) {
+    if (out == NULL || out->stream == NULL) {
+        return 0;
+    }
+    if (gain < 0.0f) gain = 0.0f;
+    if (gain > 1.0f) gain = 1.0f;
+    return SDL_SetAudioStreamGain(out->stream, gain) ? 0 : -1;
 }
 
 PcAudioOut *pc_audio_test_open_ring(void) {

@@ -74,6 +74,14 @@ the page area scrolls.
 - **Memory cards** sets card 1's path and optionally enables card 2 with its own path.
   Relative paths are resolved beside the config file.
 - **Advanced** selects an SDL renderer and can skip the launcher on later starts.
+- **Generic settings pages** appended to the sidebar from the shared option registry (`src/pc/game/settings_registry.{c,h}`,
+  the same metadata/defaults/validators the iOS Settings panel uses): **Controls / Touch**, **Motion / Gestures**,
+  **Display / Renderer** (presenter, GPU renderer/scale, upscaler/quality, flicker fix and the rest of `[display]`),
+  **Audio options** (volume, mute, audio latency) and **Disc / About** (skip launcher and the replace-disc action).
+  They auto-render a widget per option kind (checkbox, slider/stepper, enum combo, action button) with help text,
+  default/reset buttons (**Reset section**, **Reset all settings**) and a **(restart)** badge for options that only
+  take effect on the next launch. Changes are kept in memory and saved to `config.ini` when you press **Start**, as
+  with the other pages. All `[touch]`/`[motion]` CLI/INI options are also listed in the config table below.
 
 Use Tab and Enter or the gamepad's directional pad and confirm button to navigate. For a
 native file picker, close the picker first to return to the launcher. Quit, Escape and the
@@ -128,7 +136,10 @@ On Linux, config is `$XDG_CONFIG_HOME/mml-pc/config.ini`, falling back to
 to `$HOME/.local/share/mml-pc/card1.mcd`. Empty or relative XDG directory values use the HOME
 fallback. On macOS, both default to `~/Library/Application Support/Mega Man Legends PC/`
 (`config.ini`, `card1.mcd`, `card2.mcd`); see [Playing on macOS](playing-macos.md). An absolute
-`XDG_CONFIG_HOME` or `XDG_DATA_HOME` overrides that root on macOS too.
+`XDG_CONFIG_HOME` or `XDG_DATA_HOME` overrides that root on macOS too. On iOS the container's
+`Documents/Mega Man Legends PC/` holds `config.ini` and the cards (File Sharing/open-in-place,
+visible in Files; `XDG_*` is ignored), with `Library/Application Support/Mega Man Legends PC/` for
+app-support cache/metadata; see [Building and running on iOS](building-ios.md) and [Playing on iPhone and iPad](playing-iphone.md).
 Config directories are created when you first save from the launcher or start directly; data directories and a blank card are created when the
 persistent card is first opened. Back up the card while the game is closed. Card 2 is absent by default;
 explicit `--card1 PATH` / `--card2 PATH`, scratch and disabled-card options still work (see
@@ -168,6 +179,8 @@ l2=left_trigger
 | `[display]` | `presenter` | Provisional macOS option (issue #18): `auto` (default) / `sdl` keep the existing SDL_Renderer path, `metal` selects the opt-in Metal presenter for the software picture (`--presenter auto|sdl|metal` overrides it). See [Playing on macOS](playing-macos.md#provisional-metal-presenter-issue-18). |
 | `[display]` | `upscaler` | Provisional macOS option (issue #19): `off` (default), `fsr1` (FSR 1 EASU+RCAS Metal passes) or `metalfx-spatial` (macOS 13+ MetalFX Spatial). Default off keeps every existing path unchanged; an upscaler switches presenter `auto` to Metal, logs its reason and disables itself when unavailable. `--upscaler off|fsr1|metalfx-spatial` overrides it. See [Playing on macOS](playing-macos.md#provisional-upscalers-fsr-1-and-metalfx-spatial-issue-19). |
 | `[display]` | `upscale_quality` | Provisional macOS option (issue #19): `native` (Native/AA, 1.0x), `quality` (default, 1.5x), `balanced` (1.7x), `performance` (2.0x) or `ultra-performance` (3.0x). The software picture's internal resolution is fixed at 320x240, so quality is logged and applies with the scaled GPU renderer (R1). `--upscale-quality` (also `--upscaler-quality`) overrides it. |
+| `[touch]` | `enabled`, `opacity`, `scale`, `layout`, `deadzone`, `lefty`, `camera_drag`, `haptic`, `rotary_gain`, `rotary_threshold`, `rotary_hysteresis`, `rotary_deadzone`, `rotary_activation`, `rotary_invert`, `rotary_camera`, `rotary_pulse_period`, `rotary_pulse_duty` | iOS on-screen controls (issues #29/#32); defaults `1`, `55`, `100`, `dpad`, `20`, `0`, `0`, `1`, `100`, `30`, `8`, `1`, `35`, `0`, `hold`, `8`, `50`. `layout=rotary` is the combined radial-arrows + twist L1/R1 camera stick (clockwise -> R1 by default; `rotary_camera` `hold`/`pulse`/`off`). Full values, layout, gestures and controller pairing/troubleshooting are in [Playing on iPhone and iPad](playing-iphone.md#touch-controls-and-controllers). The settings parse on every platform and are ignored by the desktop window unless touched controls are active on iOS or the `MML_TOUCH_INJECT` test hook is set. |
+| `[motion]` | `enabled`, `mode`, `camera_source`, `tilt_sensitivity`, `tilt_full_scale`, `tilt_deadzone`, `tilt_hysteresis`, `invert_x`, `invert_y`, `smoothing_ms`, `rotation_full_scale`, `camera_sensitivity`, `camera_threshold`, `camera_hysteresis`, `camera_pulse`, `camera_pulse_period`, `camera_pulse_duty`, `recenter_on_start`, `debug`, `debug_interval`, `gesture_hold_ms`, `lift_button`, `lift_threshold`, `lift_confirm_frames`, `lift_cooldown_ms`, `shake_button`, `shake_threshold`, `shake_window_ms`, `shake_cooldown_ms`, `twist_button`, `twist_threshold`, `twist_cooldown_ms`, `flick_button`, `flick_threshold`, `flick_cooldown_ms` | Native iOS CoreMotion controls (issue #33); all off by default (`enabled=0`, `mode=off`, lift gesture `cross` at 0.35 g, optional shake/twist/flick buttons `none`). `mode=off|camera|move|both`; `camera_source=roll|twist|pitch_rate`; tilt/rotation are recentered, filtered, deadzoned and ORed with touch/gamepad; `debug=1` logs raw/calibrated motion to `ios-last.log`. Full values, tuning table, lift-to-jump and gesture thresholds are in [Playing on iPhone and iPad](playing-iphone.md#touch-controls-and-controllers). Parsed on every platform (ignored on desktop), validated in `PcMotionConfig` for the settings UI (#34). |
 | `[audio]` | `volume` | Integer 0–100, default 100. Controls the output device. |
 | `[audio]` | `mute` | 0 (default) or 1 to silence the device. WAV recordings use the original samples. |
 | `[cards]` | `card1` | Path to the first card. Empty by default, using the player card path above. `--card1 PATH` or `--no-card1` overrides it. |

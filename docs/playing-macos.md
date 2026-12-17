@@ -224,7 +224,10 @@ capped at 4x with min(recommended/8, 256 MiB); discrete/AMD at 6x with min(recom
 absurd working-set/texture limit is sanitized instead of becoming unlimited). Startup logs
 `pc_game: gpu_renderer=metal scale=... requested=... [cap=...] policy_max=... [policy=...] device=...`, so the
 effective cap and its reason are visible. If Metal still refuses a target allocation the renderer retries at a
-lower scale down to 1x instead of crashing/OOMing; if even 1x fails it falls back to the software GPU. The GPU renderer keeps a 1 MiB 1x CPU VRAM
+lower scale down to 1x instead of crashing/OOMing; if even 1x fails it falls back to the software GPU. The iOS build
+uses the same policy with conservative iPhone/iPad defaults and caps (2x default/4x max on iPhone, 3x/6x on iPad,
+lower under Low Power Mode or thermal pressure, plus R2/temporal auxiliary budget); see
+[Building and running on iOS](building-ios.md). The GPU renderer keeps a 1 MiB 1x CPU VRAM
 shadow for uploads, fills, copies and the blocking mask rules, and issues the first GP0/GP1 slice
 through the shared GPU front end (`src/pc/gpu/gpu_front.{c,h}`): fills/clear, flat/Gouraud/
 textured polygons (4-bit and 8-bit CLUT, 15-bit direct), rectangles/sprites, lines/polylines,

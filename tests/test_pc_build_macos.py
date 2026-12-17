@@ -192,3 +192,46 @@ def test_darwin_libchdr_passes_architecture_and_deployment_target_per_slice():
     assert option(univ, "CMAKE_OSX_ARCHITECTURES") == ["arm64;x86_64"]
     linux = build_libchdr.configure_command("tools/libchdr", "build/l", platform="linux", env={}, arch="arm64")
     assert not option(linux, "CMAKE_OSX_ARCHITECTURES") and not option(linux, "CMAKE_OSX_DEPLOYMENT_TARGET")
+
+
+# --- iOS targets (issue #25) --------------------------------------------------------------------------------------------
+
+def test_ios_sdl3_uses_the_ios_platform_sdk_and_minimum_without_desktop_backends():
+    args = (Path("sdl"), Path("build/ios-sim/sdl3"), Path("build/ios-sim/sdl3/install"))
+    cmd = build_sdl3.configure_command(*args, platform="ios", ios_sdk="iphonesimulator")
+    assert option(cmd, "CMAKE_SYSTEM_NAME") == ["iOS"]
+    assert option(cmd, "CMAKE_OSX_SYSROOT") == ["iphonesimulator"]
+    assert option(cmd, "CMAKE_OSX_ARCHITECTURES") == ["arm64"]
+    assert option(cmd, "CMAKE_OSX_DEPLOYMENT_TARGET") == ["16.0"]
+    for want in ("-DCMAKE_C_COMPILER=clang", "-DSDL_FRAMEWORK=OFF", "-DSDL_VIDEO=ON", "-DSDL_AUDIO=ON",
+                 "-DSDL_METAL=ON", "-DSDL_RENDER_METAL=ON"):
+        assert want in cmd, want
+    for key in ("SDL_COCOA", "SDL_OPENGL", "SDL_WAYLAND_LIBDECOR", "CMAKE_IGNORE_PREFIX_PATH"):
+        assert not option(cmd, key), key
+    assert option(cmd, "SDL_HIDAPI_LIBUSB") == ["OFF"]
+    device = build_sdl3.configure_command(*args, platform="ios", ios_sdk="iphoneos")
+    assert option(device, "CMAKE_OSX_SYSROOT") == ["iphoneos"]
+    assert option(device, "CMAKE_OSX_DEPLOYMENT_TARGET") == ["16.0"]
+    with pytest.raises(ValueError, match="unsupported iOS SDK"):
+        build_sdl3.configure_command(*args, platform="ios", ios_sdk=None)
+    with pytest.raises(ValueError, match="unsupported iOS architecture"):
+        build_sdl3.configure_command(*args, platform="ios", ios_sdk="iphonesimulator", arch="x86_64")
+
+
+def test_ios_libchdr_uses_the_ios_platform_sdk_and_minimum():
+    cmd = build_libchdr.configure_command(Path("tools/libchdr"), Path("build/ios-sim/chdr"),
+                                          platform="ios", env={}, ios_sdk="iphonesimulator")
+    assert option(cmd, "CMAKE_SYSTEM_NAME") == ["iOS"]
+    assert option(cmd, "CMAKE_OSX_SYSROOT") == ["iphonesimulator"]
+    assert option(cmd, "CMAKE_OSX_ARCHITECTURES") == ["arm64"]
+    assert option(cmd, "CMAKE_OSX_DEPLOYMENT_TARGET") == ["16.0"]
+    compiler = option(cmd, "CMAKE_C_COMPILER")
+    assert len(compiler) == 1 and compiler[0] in ("clang", "cc")
+    device = build_libchdr.configure_command(Path("tools/libchdr"), Path("build/ios-device/chdr"),
+                                              platform="ios", env={}, ios_sdk="iphoneos")
+    assert option(device, "CMAKE_OSX_SYSROOT") == ["iphoneos"]
+    with pytest.raises(ValueError, match="unsupported iOS SDK"):
+        build_libchdr.configure_command(Path("tools/libchdr"), Path("build/x"), platform="ios", env={}, ios_sdk=None)
+    with pytest.raises(ValueError, match="unsupported iOS architecture"):
+        build_libchdr.configure_command(Path("tools/libchdr"), Path("build/x"), platform="ios", env={},
+                                        ios_sdk="iphonesimulator", arch="x86_64")

@@ -163,18 +163,18 @@ int main(void) {
     PcUpscalerCaps u;
     PcUpscalerMenuEntry *fsr, *spatial, *temporal;
     pc_metal_query_caps(&c);
-    printf("pc-metal-caps: available=%d device=%s family=%s arch=%s gpu=%s unified=%d ws=%llu max_tex=%u max_scale=%d scale_reason=%s spatial=%d temporal=%d temporal_reactive=%d reason=%s\n",
+    printf("pc-metal-caps: available=%d device=%s family=%s arch=%s gpu=%s unified=%d ws=%llu max_tex=%u max_scale=%d default_scale=%d scale_reason=%s spatial=%d temporal=%d temporal_reactive=%d reason=%s\n",
            c.available, c.device_name, c.family, c.architecture, c.gpu_kind, c.unified_memory,
-           (unsigned long long)c.recommended_working_set, c.max_texture_dim, c.max_gpu_scale, c.scale_reason,
-           c.metal_fx_spatial, c.metal_fx_temporal, c.metal_fx_temporal_reactive, c.reason);
+           (unsigned long long)c.recommended_working_set, c.max_texture_dim, c.max_gpu_scale, c.default_gpu_scale,
+           c.scale_reason, c.metal_fx_spatial, c.metal_fx_temporal, c.metal_fx_temporal_reactive, c.reason);
     printf("pc-metal-available=%d\n", pc_metal_available());
     pc_metal_query_upscaler_caps(&u, PC_UPSCALER_METALFX_TEMPORAL, PC_UPSCALER_QUALITY_BALANCED);
     fsr = pc_upscaler_caps_entry(&u, PC_UPSCALER_FSR1);
     spatial = pc_upscaler_caps_entry(&u, PC_UPSCALER_METALFX_SPATIAL);
     temporal = pc_upscaler_caps_entry(&u, PC_UPSCALER_METALFX_TEMPORAL);
-    printf("pc-metal-upscalers: count=%d arch=%s gpu=%s unified=%d ws=%llu max_tex=%u max_scale=%d scale_reason=%s fsr1=%d metalfx_spatial=%d spatial_reason=%s metalfx_temporal=%d temporal_reason=%s temporal_reactive=%d quality_fixed=%d\n",
+    printf("pc-metal-upscalers: count=%d arch=%s gpu=%s unified=%d ws=%llu max_tex=%u max_scale=%d default_scale=%d scale_reason=%s fsr1=%d metalfx_spatial=%d spatial_reason=%s metalfx_temporal=%d temporal_reason=%s temporal_reactive=%d quality_fixed=%d\n",
            u.count, u.architecture, u.gpu_kind, u.unified_memory, u.recommended_working_set, u.max_texture_dim,
-           u.max_gpu_scale, u.gpu_scale_reason, fsr ? fsr->available : -1,
+           u.max_gpu_scale, u.default_gpu_scale, u.gpu_scale_reason, fsr ? fsr->available : -1,
            spatial ? spatial->available : -1, spatial ? spatial->reason : "?",
            temporal ? temporal->available : -1, temporal ? temporal->reason : "?",
            u.metalfx_temporal_reactive, u.quality_fixed);
@@ -228,6 +228,10 @@ int main(void) {
     assert "scale_reason=" in caps_arch and "scale_reason=" in up_arch
     caps_line = [l for l in p.stdout.splitlines() if l.startswith("pc-metal-caps:")][0]
     up_line = [l for l in p.stdout.splitlines() if l.startswith("pc-metal-upscalers:")][0]
+    default_cap = int(caps_line.split("default_scale=")[1].split()[0])
+    default_up = int(up_line.split("default_scale=")[1].split()[0])
+    max_cap = int(caps_line.split("max_scale=")[1].split()[0])
+    assert default_cap == default_up == 4 and default_cap <= max_cap
     spatial_cap = int(caps_line.split("spatial=")[1].split()[0])
     temporal_cap = int(caps_line.split("temporal=")[1].split()[0])
     reactive_cap = int(caps_line.split("temporal_reactive=")[1].split()[0])

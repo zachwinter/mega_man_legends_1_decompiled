@@ -182,6 +182,7 @@
 #include "../launcher/launcher.h"
 #endif
 #include "video.h"
+#include "pc_log.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -189,6 +190,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef PC_IOS
+#include <sys/stat.h>
+/* SDL3's iOS entry point: main() below becomes SDL_main() and the header provides the real main() that calls
+ * SDL_RunApp()/UIApplicationMain (SDL3 README-ios.md). Only the iOS build defines PC_IOS. */
+#include <SDL3/SDL_main.h>
+#include "../sdl/ios_runtime.h"
+#include "../sdl/pad_sdl.h"
+#include "settings_registry.h"
+#endif
 
 #define EXE_NAME "ROCK_NEO.EXE"
 
@@ -221,8 +231,32 @@ static char release_cue[PATH_MAX + 32], release_chd[PATH_MAX + 32];
 #define DEFAULT_CHD release_chd
 #define PLAYING_GUIDE "README-FIRST.txt beside pc_game"
 
-/* dev_root = the executable's folder (SDL_GetBasePath, '/' separators, no trailing one); 0, or -1 with `err` filled */
+/* dev_root = the executable's folder (SDL_GetBasePath, '/' separators, no trailing one); 0, or -1 with `err` filled.
+ * On iOS (issues #26, #30) the app bundle is read-only, so the confined developer-output root (--perf-log,
+ * --audio-wav, --dump-frame, --spu-snaps) is the writable player data folder in the sandbox
+ * ($HOME/Documents/Mega Man Legends PC) and its build/ directory is created here; outputs stay in Files and are
+ * removed with the app. Player discs/cards/settings do not use this root (they use config.ini/user paths). */
 static int dev_root_init(char *err, size_t err_size) {
+#ifdef PC_IOS
+    PcUserPaths paths;
+    char perr[256], outdir[PATH_MAX];
+    int n;
+    if (pc_user_paths_for(PC_USER_PLATFORM_IOS, &paths, perr, sizeof(perr)) != 0) {
+        snprintf(err, err_size, "%s", perr);
+        return -1;
+    }
+    n = snprintf(dev_root, sizeof(dev_root), "%s", paths.data);
+    if (n < 0 || (size_t)n >= sizeof(dev_root)) {
+        snprintf(err, err_size, "the iOS player data path is too long");
+        return -1;
+    }
+    n = snprintf(outdir, sizeof(outdir), "%s/build", dev_root);
+    if (n < 0 || (size_t)n >= sizeof(outdir)) {
+        snprintf(err, err_size, "the iOS output path is too long");
+        return -1;
+    }
+    (void)mkdir(outdir, 0755);     /* best effort; a requested output reports the confinement error itself */
+#else
     const char *base = SDL_GetBasePath();
     size_t n, k;
     if (base == NULL || (n = strlen(base)) == 0 || n >= sizeof(dev_root)) {
@@ -236,6 +270,7 @@ static int dev_root_init(char *err, size_t err_size) {
     while (n > 1 && dev_root[n - 1] == '/') {
         dev_root[--n] = 0;
     }
+#endif
     snprintf(release_cue, sizeof(release_cue), "%s/disks/us/MML.cue", dev_root);
     snprintf(release_chd, sizeof(release_chd), "%s/disks/us/MEGAMAN_LEGENDS.chd", dev_root);
     return 0;
@@ -263,6 +298,89 @@ static PcRamhash *ramhash;
 static PcFrontend *frontend;
 static u32 frame_limit;                  /* --frames, 0 = none */
 static PcAudioOut *audio;                /* the sound output (--audio-wav, the device of --window), NULL = none */
+#ifdef PC_IOS
+static PcUserConfig *ios_settings_config;
+static const char *ios_settings_config_path;
+
+static int ios_settings_apply_touch(void *user, const PcTouchConfig *tc) {
+    (void)user;
+    pc_pad_sdl_set_touch_config(tc);
+    fprintf(stderr, "pc_game: ios settings: live apply touch enabled=%d layout=%s opacity=%d scale=%d deadzone=%d\n",
+            tc->enabled, pc_touch_layout_name(tc->layout), tc->opacity, tc->scale, tc->deadzone);
+    return 0;
+}
+
+static int ios_settings_apply_motion(void *user, const PcMotionConfig *mc) {
+    (void)user;
+    pc_pad_sdl_set_motion_config(mc);
+    if (pc_ios_settings_is_open()) {
+        pc_ios_motion_set_config(mc);
+    } else {
+        (void)pc_ios_motion_start(mc);
+        if (mc->enabled) pc_ios_motion_set_active(1);
+    }
+    fprintf(stderr, "pc_game: ios settings: live apply motion enabled=%d mode=%s lift_button=%s threshold=%d\n",
+            mc->enabled, pc_motion_mode_name(mc->mode), pc_motion_button_name(mc->lift_button), mc->lift_threshold);
+    return 0;
+}
+
+static int ios_settings_apply_audio(void *user, int volume, int mute) {
+    float gain = mute ? 0.0f : (float)volume / 100.0f;
+    int rc = pc_audio_set_gain(audio, gain);
+    (void)user;
+    fprintf(stderr, "pc_game: ios settings: live apply audio volume=%d mute=%d gain=%.2f rc=%d\n", volume, mute,
+            (double)gain, rc);
+    return rc;
+}
+
+static void ios_settings_pause(void *user) {
+    (void)user;
+    pc_frontend_settings_pause(frontend, 1);
+}
+
+static void ios_settings_resume(void *user) {
+    (void)user;
+    pc_frontend_settings_pause(frontend, 0);
+}
+
+static int ios_settings_apply(void *user, int index) {
+    PcSettingsApplyOps ops = {NULL, ios_settings_apply_touch, ios_settings_apply_motion, ios_settings_apply_audio};
+    PcSettingsApplyResult result;
+    const PcSettingDescriptor *desc = pc_settings_at(index);
+    int rc = pc_settings_apply(user != NULL ? (const PcUserConfig *)user : ios_settings_config, index, &ops, &result);
+
+    if (desc != NULL) {
+        char value[128] = "";
+        (void)pc_settings_get(user != NULL ? (const PcUserConfig *)user : ios_settings_config, index, value, sizeof(value));
+        fprintf(stderr, "pc_game: ios settings: apply %s.%s=%s live=%d restart=%d rc=%d\n",
+                desc->ini_section, desc->key, value, result.applied, result.restart_required, rc);
+    }
+    return rc;
+}
+
+static int ios_settings_save(void *user) {
+    char err[256];
+    int rc;
+
+    if (user == NULL || ios_settings_config_path == NULL) return -1;
+    err[0] = 0;
+    rc = pc_settings_save(ios_settings_config_path, (const PcUserConfig *)user, err, sizeof(err));
+    if (rc != 0) fprintf(stderr, "pc_game: ios settings: save error: %s\n", err[0] ? err : "unknown");
+    return rc;
+}
+
+static void ios_settings_recenter(void *user) {
+    (void)user;
+    pc_ios_motion_recenter();
+    pc_pad_sdl_motion_recenter();
+    fprintf(stderr, "pc_game: ios settings: recenter motion requested\n");
+}
+
+static void ios_settings_replace_disc(void *user) {
+    (void)user;
+    pc_ios_show_replace_menu();
+}
+#endif
 
 static void report_spu_snaps(void) {
     fprintf(stderr, "pc_game: --spu-snaps: %d written%s\n", pc_spu_snap_written(), pc_spu_snap_failed() ? ", stopped by a write error" : "");
@@ -300,6 +418,7 @@ static int usage(const char *why) {
 }
 
 static int setup_error(const char *what, const char *why) {
+    PC_LOG_ERROR("boot", "setup error: %s: %s", what, why);
     fprintf(stderr, "pc_game: setup error: %s: %s\n", what, why);
     return 2;
 }
@@ -313,6 +432,8 @@ static int have_support_at, support_at_done;
 static void on_frames_reached(void) {
     int failed = pc_frontend_missed_dumps(frontend) != 0;
 
+    PC_LOG_INFO("boot", "frame limit reached: frames=%u pass=%u vblank=%u stage=%d", frame_limit,
+                pc_hooks_frames_completed(), pc_clock_vblanks(), (int)Game_stage);
     printf("pc_game: frames %u reached\n", frame_limit);
     fflush(stdout);
     if (have_support_at && !support_at_done) {
@@ -354,6 +475,8 @@ static void exit_if_done(void) {
 static void on_cd_finish(void) {
     char err[PC_CD_ERR_SIZE];
 
+    PC_LOG_INFO("boot", "cd request finish: pass=%u vblank=%u stage=%d window=0x%08x", pc_hooks_frames_completed(),
+                pc_clock_vblanks(), (int)Game_stage, *PS1_P(const u32, PS1_STAGE_WINDOW));
     if (take_checkpoint(PC_RAMHASH_CD_FINISH, err, sizeof(err)) != 0) {
         ps1_fatal("ramhash: %s", err);
     }
@@ -749,7 +872,199 @@ static int desktop_command(int install) {
 }
 #endif
 
+
+#ifdef PC_IOS
+/* iOS has no command line: synthesize the player arguments instead of desktop CLI args (issues #25, #27). Before
+ * this, pc_ios_first_run() handles the UIKit onboarding/import screen and saves the imported disc path in
+ * config.ini when no explicit override is present (MML_IOS_DISC/MML_IOS_CUE, headless, or --cue/--chd in
+ * MML_IOS_ARGS all bypass it). Without an override the player's config.ini disc now applies unchanged (relative
+ * disc=import/current/... paths resolve beside config.ini); the old Documents/MML.cue fallback scan remains only for
+ * the headless smoke and tests. MML_IOS_HEADLESS=1 runs the headless smoke path, MML_IOS_FRAMES=N bounds it,
+ * MML_IOS_ARGS adds extra arguments (space separated), MML_IOS_IMPORT_SOURCE is the test hook that runs the import
+ * backend on a colon-separated .chd/.bin or .cue:.bin path list (inside the app container). MML_IOS_PRESENTER /
+ * MML_IOS_GPU_RENDERER default to metal so the product exercises the Metal presenter and R1 renderer. */
+static char *ios_arg_copy(const char *s) {
+    size_t n = strlen(s) + 1;
+    char *p = (char *)malloc(n);
+    if (p != NULL) {
+        memcpy(p, s, n);
+    }
+    return p;
+}
+
+static char **ios_build_argv(int *argc_out) {
+    static char *args[128];
+    char extra_copy[1024];
+    char doc_cue[PATH_MAX], doc_chd[PATH_MAX];
+    const char *headless = getenv("MML_IOS_HEADLESS");
+    const char *frames = getenv("MML_IOS_FRAMES");
+    const char *disc = getenv("MML_IOS_DISC");
+    const char *extra = getenv("MML_IOS_ARGS");
+    int headless_on = headless != NULL && strcmp(headless, "1") == 0;
+    int n = 0, extra_has_disc = 0, i;
+    char *save = NULL;
+
+#define IOS_ADD_ARG(value) do { \
+        if (n < (int)(sizeof(args) / sizeof(args[0])) - 1 && (value) != NULL) { \
+            char *copy = ios_arg_copy(value); \
+            if (copy != NULL) args[n++] = copy; \
+        } \
+    } while (0)
+
+    IOS_ADD_ARG("pc_game");
+    IOS_ADD_ARG("--play");
+    if (headless_on) {
+        IOS_ADD_ARG("--headless");
+        IOS_ADD_ARG("--no-audio");
+    } else {
+        const char *presenter = getenv("MML_IOS_PRESENTER");
+        const char *gpu = getenv("MML_IOS_GPU_RENDERER");
+        const char *upscaler = getenv("MML_IOS_UPSCALER");
+        const char *quality = getenv("MML_IOS_UPSCALE_QUALITY");
+        const char *scale = getenv("MML_IOS_SCALE");
+        if (presenter == NULL || presenter[0] == 0) presenter = "metal";
+        if (gpu == NULL || gpu[0] == 0) gpu = "metal";
+        if (strcmp(presenter, "none") != 0) {
+            IOS_ADD_ARG("--presenter");
+            IOS_ADD_ARG(presenter);
+        }
+        if (strcmp(gpu, "none") != 0) {
+            IOS_ADD_ARG("--gpu-renderer");
+            IOS_ADD_ARG(gpu);
+        }
+        if (upscaler != NULL && upscaler[0] != 0) {
+            IOS_ADD_ARG("--upscaler");
+            IOS_ADD_ARG(upscaler);
+        }
+        if (quality != NULL && quality[0] != 0) {
+            IOS_ADD_ARG("--upscale-quality");
+            IOS_ADD_ARG(quality);
+        }
+        if (scale != NULL && scale[0] != 0) {
+            IOS_ADD_ARG("--scale");
+            IOS_ADD_ARG(scale);
+        }
+    }
+    if (extra != NULL && extra[0] != 0 && strlen(extra) < sizeof(extra_copy)) {
+        char *tok;
+        memcpy(extra_copy, extra, strlen(extra) + 1);
+        for (i = 0, tok = strtok_r(extra_copy, " \t", &save); tok != NULL; i++, tok = strtok_r(NULL, " \t", &save)) {
+            if (strcmp(tok, "--cue") == 0 || strcmp(tok, "--chd") == 0) {
+                extra_has_disc = 1;
+            }
+        }
+    }
+    if (!extra_has_disc) {
+        if (disc != NULL && disc[0] != 0) {
+            /* explicit path */
+        } else if ((disc = getenv("MML_IOS_CUE")) == NULL || disc[0] == 0) {
+            disc = NULL;
+            /* Normal launches use the imported disc in config.ini (pc_ios_first_run validated/imported it); the old
+             * Documents/MML.cue spike locations stay as a headless-smoke fallback only. XDG and host paths are never
+             * consulted on iOS. */
+            if (headless_on) {
+                PcUserPaths paths;
+                char perr[256];
+
+                if (pc_user_paths_for(PC_USER_PLATFORM_IOS, &paths, perr, sizeof(perr)) == 0) {
+                    const char *dirs[3];
+                    int d;
+
+                    dirs[0] = paths.documents;
+                    dirs[1] = paths.data;
+                    dirs[2] = paths.app_support;
+                    for (d = 0; d < 3 && disc == NULL; d++) {
+                        snprintf(doc_cue, sizeof(doc_cue), "%s/MML.cue", dirs[d]);
+                        snprintf(doc_chd, sizeof(doc_chd), "%s/MML.chd", dirs[d]);
+                        if (access(doc_cue, R_OK) == 0) {
+                            disc = doc_cue;
+                        } else if (access(doc_chd, R_OK) == 0) {
+                            disc = doc_chd;
+                        }
+                    }
+                }
+            }
+        }
+        if (disc != NULL && disc[0] != 0) {
+            size_t len = strlen(disc);
+            int is_chd = len >= 4 && strcmp(disc + len - 4, ".chd") == 0;
+            IOS_ADD_ARG(is_chd ? "--chd" : "--cue");
+            IOS_ADD_ARG(disc);
+        }
+    }
+    if (frames != NULL && frames[0] != 0) {
+        IOS_ADD_ARG("--frames");
+        IOS_ADD_ARG(frames);
+    }
+    if (extra != NULL && extra[0] != 0 && strlen(extra) < sizeof(extra_copy)) {
+        char *tok;
+        memcpy(extra_copy, extra, strlen(extra) + 1);
+        save = NULL;
+        for (tok = strtok_r(extra_copy, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+            IOS_ADD_ARG(tok);
+        }
+    }
+    if (getenv("MML_IOS_CARD1") != NULL && getenv("MML_IOS_CARD1")[0] != 0) {
+        IOS_ADD_ARG("--card1");
+        IOS_ADD_ARG(getenv("MML_IOS_CARD1"));
+        if (getenv("MML_IOS_CARD1_SCRATCH") != NULL && strcmp(getenv("MML_IOS_CARD1_SCRATCH"), "1") == 0) {
+            IOS_ADD_ARG("--card1-scratch");
+        }
+    }
+    fprintf(stderr, "pc_game: ios args:");
+    for (i = 0; i < n; i++) {
+        fprintf(stderr, " %s", args[i]);
+    }
+    fprintf(stderr, "\n");
+#undef IOS_ADD_ARG
+    *argc_out = n;
+    return args;
+}
+#endif
+
 int main(int argc, char **argv) {
+#ifdef PC_IOS
+    {
+        int ios_argc = 0;
+        char **ios_argv;
+        PcUserPaths ios_paths;
+        char ios_err[256];
+
+        (void)pc_ios_runtime_init();
+        pc_log_init();
+        if (pc_user_paths_for(PC_USER_PLATFORM_IOS, &ios_paths, ios_err, sizeof(ios_err)) != 0) {
+            fprintf(stderr, "pc_game: ios paths: %s\n", ios_err);
+            return 1;
+        }
+        if (pc_ios_log_tee_start(ios_paths.data) == 0 && pc_ios_log_tee_path() != NULL) {
+            fprintf(stderr, "pc_game: ios log: %s\n", pc_ios_log_tee_path());
+        }
+        PC_LOG_INFO("boot", "ios sandbox config=%s data=%s card1=%s documents=%s app_support=%s log=%s",
+                    ios_paths.config, ios_paths.data, ios_paths.card1, ios_paths.documents, ios_paths.app_support,
+                    pc_ios_log_tee_path() != NULL ? pc_ios_log_tee_path() : "(console only)");
+        if (pc_ios_first_run(ios_paths.config, ios_paths.documents) != 0) {
+            fprintf(stderr, "pc_game: ios disc import: cannot start without a valid disc image\n");
+            return 2;
+        }
+        ios_argv = ios_build_argv(&ios_argc);
+        if (ios_argc > 0) {
+            int ai;
+            char argbuf[1024] = "";
+            size_t used = 0;
+            for (ai = 0; ai < ios_argc; ai++) {
+                int wrote = snprintf(argbuf + used, sizeof(argbuf) - used, "%s%s", ai ? " " : "", ios_argv[ai]);
+                if (wrote < 0 || (size_t)wrote >= sizeof(argbuf) - used) break;
+                used += (size_t)wrote;
+            }
+            PC_LOG_INFO("boot", "ios args (%d): %s", ios_argc, argbuf);
+            argc = ios_argc;
+            argv = ios_argv;
+        }
+    }
+#endif
+#ifndef PC_IOS
+    pc_log_init();
+#endif
 #ifdef PC_GAME_LAUNCHER
     if (argc == 2 && (strcmp(argv[1], "--install-desktop") == 0 || strcmp(argv[1], "--uninstall-desktop") == 0)) {
         return desktop_command(strcmp(argv[1], "--install-desktop") == 0);
@@ -1308,6 +1623,10 @@ int main(int argc, char **argv) {
             pc_user_config_load(user_paths.config, &user_config, create_config, err, sizeof(err)) != 0) {
             return setup_error("player settings", err);
         }
+#ifdef PC_IOS
+        fprintf(stderr, "pc_game: ios sandbox: config=%s data=%s card1=%s documents=%s app_support=%s\n", user_paths.config,
+                user_paths.data, user_paths.card1, user_paths.documents, user_paths.app_support);
+#endif
 #ifdef _WIN32
         printf("pc_game: player config: %s\n", user_paths.config);
         if (!disc_option && (access(DEFAULT_CUE, R_OK) == 0 || access(DEFAULT_CHD, R_OK) == 0)) {
@@ -1339,6 +1658,7 @@ int main(int argc, char **argv) {
         }
 #endif
         fe_opts.window = !headless;
+        fe_opts.config_path = user_paths.config;
         if (!headless) {
             fe_opts.player_config = &user_config;
             if (fe_opts.scale == 0) fe_opts.scale = user_config.scale;
@@ -1448,13 +1768,19 @@ int main(int argc, char **argv) {
             }
         }
     }
+    PC_LOG_INFO("cd", "opening disc image: %s", cue);
     if (pc_cd_open_image(cue, err, sizeof(err)) != 0) {
+        PC_LOG_ERROR("cd", "open failed: %s", err);
         return setup_error("the disc image", err);
     }
+    PC_LOG_INFO("cd", "disc image open: lba_sectors=%u tracks=%u", pc_cd_image_sector_count(pc_cd_image()),
+                pc_cd_image_track_count(pc_cd_image()));
     if (pc_exe_boot_load(EXE_NAME, want_sha, ps1_from_host(pc_main_bss_start), ps1_from_host(pc_main_bss_end), &exe, err,
                          sizeof(err)) != 0) {
+        PC_LOG_ERROR("boot", "exe boot load failed: %s", err);
         return setup_error(EXE_NAME, err);
     }
+    PC_LOG_INFO("boot", "exe boot load ok: %s", EXE_NAME);
     /* every output of the run is looked at, and compared with every other, before anything is created, opened, truncated or removed: the RAM
      * writer's results, the cards' files (image, temporary and lock of each; a scratch card's file too: it is never written but it is the
      * user's), then each dump destination against all of them and against each other. The cards are only looked at here (no directory, file
@@ -1602,6 +1928,21 @@ int main(int argc, char **argv) {
         }
         exit_if_done();
     }
+#ifdef PC_IOS
+    if (frontend != NULL) {
+        PcIosSettingsHost host;
+        ios_settings_config = &user_config;
+        ios_settings_config_path = user_paths.config;
+        host.user = &user_config;
+        host.pause = ios_settings_pause;
+        host.resume = ios_settings_resume;
+        host.apply = ios_settings_apply;
+        host.save = ios_settings_save;
+        host.recenter_motion = ios_settings_recenter;
+        host.replace_disc = ios_settings_replace_disc;
+        pc_ios_settings_attach(&user_config, user_paths.config, &host);
+    }
+#endif
     Game_run_frame_loop();
     return 0;
 }

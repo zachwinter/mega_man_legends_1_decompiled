@@ -870,9 +870,10 @@ int main(int argc, char **argv) {
             return 77;
         }
         pc_metal_gpu_info(g, &info);
-        printf("INFO requested=%d scale=%d device=%s clamp=%s\n", info.requested_scale, info.scale, info.device_name,
-               info.clamp_reason);
+        printf("INFO requested=%d scale=%d default=%d policy_max=%d device=%s clamp=%s\n", info.requested_scale,
+               info.scale, info.default_scale, info.policy_max_scale, info.device_name, info.clamp_reason);
         if (info.scale < 1 || info.scale > 8 || info.requested_scale != scale) rc = 1;
+        if (info.default_scale < 1 || info.default_scale > info.policy_max_scale) rc = 1;
 
         rc |= shadow_parity(g);
 

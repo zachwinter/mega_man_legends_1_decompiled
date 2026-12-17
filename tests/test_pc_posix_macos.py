@@ -492,7 +492,7 @@ int main(int argc, char **argv) {
 RUNTIME_SOURCES = [
     "src/pc/runtime/outpath.c", "src/pc/runtime/ramhash.c", "src/pc/runtime/wav_out.c", "src/pc/runtime/finalizer.c",
     "src/pc/runtime/ps1ram.c", "tools/pc/arena_macho.S",
-    "src/pc/card/card_host.c", "src/pc/card/mcd.c",
+    "src/pc/card/card_host.c", "src/pc/card/card_path.c", "src/pc/card/mcd.c",
     "src/pc/gpu/framedump.c", "src/pc/gpu/png.c", "src/pc/cd/sha1.c",
 ]
 
@@ -655,7 +655,7 @@ PcCdTimeHook pc_cd_set_time_hook(PcCdTimeHook h) { PcCdTimeHook old = hook; hook
 '''
 
 CARDTEST_SOURCES = [
-    "src/pc/card/card_host.c", "src/pc/card/card_model.c", "src/pc/card/mcd.c",
+    "src/pc/card/card_host.c", "src/pc/card/card_path.c", "src/pc/card/card_model.c", "src/pc/card/mcd.c",
     "src/pc/runtime/clock.c", "src/pc/runtime/coro.c", "src/pc/runtime/cpu_time.c", "src/pc/runtime/finalizer.c",
     "src/pc/runtime/missing.c", "src/pc/runtime/outpath.c", "src/pc/runtime/pad.c", "src/pc/runtime/ps1ram.c",
     "src/pc/runtime/r4.c", "src/pc/runtime/sound_clock.c", "tools/pc/arena_macho.S",

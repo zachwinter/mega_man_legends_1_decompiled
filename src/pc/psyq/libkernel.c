@@ -18,6 +18,7 @@
 
 #include "coro.h"
 #include "kernel.h"
+#include "pc_log.h"
 #include "runtime.h"
 
 #include <string.h>
@@ -137,6 +138,8 @@ u32 OpenTh(void (*entry)(void), u32 sp, u32 gp) {
     t->status = PC_TCB_IN_USE;
     t->reg[28] = gp;
     t->reg[29] = sp;
+    PC_LOG_INFO("thread", "OpenTh: slot=%u handle=0x%08X entry=%p sp=0x%08X gp=0x%08X", i, (unsigned)TH_HANDLE(i),
+                (void *)entry, (unsigned)sp, (unsigned)gp);
     return TH_HANDLE(i);
 }
 
@@ -145,11 +148,19 @@ u32 OpenTh(void (*entry)(void), u32 sp, u32 gp) {
 s32 ChangeTh(u32 handle) {
     u32 to = thread_index(handle, "ChangeTh");
     PcCoro *from = pc_coro_current();
+    static u32 switch_seen_bits;
 
     if (threads[to].coro != from) {
+        int first = to < 32u && (switch_seen_bits & (1u << to)) == 0u;
+        if (first) switch_seen_bits |= 1u << to;
+        PC_LOG_DEBUG("thread", "ChangeTh: from=%u to=%u first=%d", current, to, first);
+        if (first) {
+            PC_LOG_INFO("thread", "ChangeTh: first switch to slot=%u handle=0x%08X", to, (unsigned)handle);
+        }
         current = to;
         pcb()->current_tcb = pc_kernel_tcb_addr(to);
         pc_coro_switch(from, threads[to].coro);
+        PC_LOG_DEBUG("thread", "ChangeTh: resumed in slot=%u requested=0x%08X", current, (unsigned)handle);
     }
     return 1;
 }
@@ -170,6 +181,7 @@ s32 CloseTh(u32 handle) {
     if (i == 0) {
         ps1_fatal("CloseTh: the main thread (0x%08X) cannot be closed", handle);
     }
+    PC_LOG_DEBUG("thread", "CloseTh: slot=%u handle=0x%08X", i, (unsigned)handle);
     pc_coro_destroy(threads[i].coro);
     memset(&threads[i], 0, sizeof(threads[i]));
     pc_kernel_tcb(i)->status = PC_TCB_FREE;

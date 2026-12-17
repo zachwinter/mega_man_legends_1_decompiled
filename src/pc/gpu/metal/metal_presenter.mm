@@ -1,8 +1,32 @@
 /* Objective-C++ Metal presenter for the software GPU picture (metal_presenter.h). */
 #import <Foundation/Foundation.h>
+#import <TargetConditionals.h>
 #import <Metal/Metal.h>
-#import <MetalFX/MetalFX.h>
 #import <QuartzCore/CAMetalLayer.h>
+#if TARGET_OS_IPHONE
+#import <UIKit/UIKit.h>
+#endif
+
+/* MetalFX ships in the iPhoneOS and macOS SDKs but not in the iPhoneSimulator SDK (Xcode 27), so the simulator
+ * build compiles the presenter without MetalFX and reports it unavailable in the caps probe. */
+#ifndef PC_METALFX
+#if TARGET_OS_OSX || (TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR)
+#if defined(__has_include)
+#if __has_include(<MetalFX/MetalFX.h>)
+#define PC_METALFX 1
+#else
+#define PC_METALFX 0
+#endif
+#else
+#define PC_METALFX 1
+#endif
+#else
+#define PC_METALFX 0
+#endif
+#endif
+#if PC_METALFX
+#import <MetalFX/MetalFX.h>
+#endif
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_filesystem.h>
@@ -10,6 +34,10 @@
 
 #include "metal_presenter.h"
 #include "cap_policy.h"
+
+extern "C" {
+#include "pc_log.h"
+}
 
 #include <math.h>
 #include <stdarg.h>
@@ -495,6 +523,7 @@ struct PcMetalPresenter {
     int temporal_fallback_logged;
     uint64_t temporal_last_serial;
     u32 temporal_last_draw_w, temporal_last_draw_h, temporal_last_out_w, temporal_last_out_h;
+    int suspended;              /* lifecycle inactive: release pending drawable, skip encoding until resumed */
 };
 
 struct PcMetalRect {
@@ -547,34 +576,50 @@ static void sync_drawable_size(PcMetalPresenter *p) {
             p->layer.drawableSize = CGSizeMake((CGFloat)w, (CGFloat)h);
             p->temporal_pending_reset = 1;
             p->temporal_last_serial = 0;
+            PC_LOG_INFO("metal", "drawable %ux%u layer=%.0fx%.0f bounds=%.0fx%.0f scale=%.1f", w, h,
+                        p->layer.drawableSize.width, p->layer.drawableSize.height, p->layer.bounds.size.width,
+                        p->layer.bounds.size.height, p->layer.contentsScale);
         }
     }
 }
 
+static PcGpuFamily query_family_enum(id<MTLDevice> device) {
+#if TARGET_OS_OSX || !TARGET_OS_SIMULATOR
+    if (@available(iOS 26.0, macOS 26.0, *)) {
+        if ([device supportsFamily:MTLGPUFamilyMetal4]) return PC_GPU_FAMILY_METAL4;
+    }
+#endif
+    if (@available(iOS 16.0, macOS 13.0, *)) {
+        if ([device supportsFamily:MTLGPUFamilyMetal3]) return PC_GPU_FAMILY_METAL3;
+    }
+    if ([device supportsFamily:MTLGPUFamilyApple9]) return PC_GPU_FAMILY_APPLE9;
+    if ([device supportsFamily:MTLGPUFamilyApple8]) return PC_GPU_FAMILY_APPLE8;
+    if ([device supportsFamily:MTLGPUFamilyApple7]) return PC_GPU_FAMILY_APPLE7;
+#if TARGET_OS_OSX
+    if ([device supportsFamily:MTLGPUFamilyMac2]) return PC_GPU_FAMILY_MAC2;
+#endif
+    return PC_GPU_FAMILY_LEGACY;
+}
+
 static void query_family(id<MTLDevice> device, char *out, size_t n) {
-    if (@available(macOS 26.0, *)) {
-        if ([device supportsFamily:MTLGPUFamilyMetal4]) {
-            snprintf(out, n, "metal4");
-            return;
-        }
+    switch (query_family_enum(device)) {
+    case PC_GPU_FAMILY_METAL4: snprintf(out, n, "metal4"); break;
+    case PC_GPU_FAMILY_METAL3: snprintf(out, n, "metal3"); break;
+    case PC_GPU_FAMILY_APPLE9: snprintf(out, n, "apple9"); break;
+    case PC_GPU_FAMILY_APPLE8: snprintf(out, n, "apple8"); break;
+    case PC_GPU_FAMILY_APPLE7: snprintf(out, n, "apple7"); break;
+    case PC_GPU_FAMILY_MAC2: snprintf(out, n, "mac2"); break;
+    default: snprintf(out, n, "common"); break;
     }
-    if (@available(macOS 13.0, *)) {
-        if ([device supportsFamily:MTLGPUFamilyMetal3]) {
-            snprintf(out, n, "metal3");
-            return;
-        }
-    }
-    if ([device supportsFamily:MTLGPUFamilyApple9]) {
-        snprintf(out, n, "apple9");
-    } else if ([device supportsFamily:MTLGPUFamilyApple8]) {
-        snprintf(out, n, "apple8");
-    } else if ([device supportsFamily:MTLGPUFamilyApple7]) {
-        snprintf(out, n, "apple7");
-    } else if ([device supportsFamily:MTLGPUFamilyMac2]) {
-        snprintf(out, n, "mac2");
-    } else {
-        snprintf(out, n, "common");
-    }
+}
+
+static u32 policy_bpp(const PcGpuDeviceInfo *info) {
+#if TARGET_OS_IPHONE
+    if (info != NULL && info->platform == PC_GPU_PLATFORM_IOS) return PC_GPU_R1_TEMPORAL_BPP;
+#else
+    (void)info;
+#endif
+    return PC_GPU_R1_TARGET_BPP;
 }
 
 static void fill_device_info(id<MTLDevice> device, PcGpuDeviceInfo *info) {
@@ -588,20 +633,37 @@ static void fill_device_info(id<MTLDevice> device, PcGpuDeviceInfo *info) {
         if (info->vendor == PC_GPU_VENDOR_UNKNOWN && [device supportsFamily:MTLGPUFamilyApple7])
             info->vendor = PC_GPU_VENDOR_APPLE;
     }
+    info->family = query_family_enum(device);
     info->unified_memory = [device hasUnifiedMemory] ? 1 : 0;
     info->recommended_working_set = (uint64_t)[device recommendedMaxWorkingSetSize];
     info->max_texture_dim = pc_gpu_default_max_texture_dim(info->vendor);
+#if TARGET_OS_IPHONE
+    info->platform = PC_GPU_PLATFORM_IOS;
+    info->is_simulator = TARGET_OS_SIMULATOR ? 1 : 0;
+    info->form_factor = ([[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad)
+                            ? PC_GPU_FORM_FACTOR_TABLET : PC_GPU_FORM_FACTOR_PHONE;
+    info->physical_memory = (uint64_t)[[NSProcessInfo processInfo] physicalMemory];
+    info->thermal_state = (int)[[NSProcessInfo processInfo] thermalState];
+    info->low_power_mode = [[NSProcessInfo processInfo] isLowPowerModeEnabled] ? 1 : 0;
+    if (info->family == PC_GPU_FAMILY_UNKNOWN || info->family == PC_GPU_FAMILY_LEGACY)
+        info->max_texture_dim = 8192u;
+#elif TARGET_OS_OSX
+    info->platform = PC_GPU_PLATFORM_MACOS;
+    info->form_factor = PC_GPU_FORM_FACTOR_DESKTOP;
+#endif
 }
 
 static void fill_metalfx_probe(id<MTLDevice> device, PcMetalFxProbe *probe) {
     memset(probe, 0, sizeof(*probe));
     if (device == nil) return;
-    if (@available(macOS 13.0, *)) {
+#if PC_METALFX
+    if (@available(iOS 16.0, macOS 13.0, *)) {
         probe->os_supports = 1;
         probe->device_supports_spatial = [MTLFXSpatialScalerDescriptor supportsDevice:device] ? 1 : 0;
         probe->device_supports_temporal = [MTLFXTemporalScalerDescriptor supportsDevice:device] ? 1 : 0;
-        if (@available(macOS 14.4, *)) probe->os_reactive_mask = 1;
+        if (@available(iOS 17.4, macOS 14.4, *)) probe->os_reactive_mask = 1;
     }
+#endif
 }
 
 void pc_metal_query_caps(PcMetalCaps *out) {
@@ -625,10 +687,10 @@ void pc_metal_query_caps(PcMetalCaps *out) {
             const char *name = [[device name] UTF8String];
             snprintf(out->device_name, sizeof(out->device_name), "%s", name != NULL ? name : "Metal device");
         }
-        query_family(device, out->family, sizeof(out->family));
         fill_device_info(device, &info);
+        query_family(device, out->family, sizeof(out->family));
         fill_metalfx_probe(device, &probe);
-        pc_gpu_scale_policy(&info, 12u, &policy);
+        pc_gpu_scale_policy(&info, policy_bpp(&info), &policy);
         pc_metal_fx_caps_policy(&info, &probe, &mfx);
         snprintf(out->architecture, sizeof(out->architecture), "%s", info.arch != NULL ? info.arch : pc_gpu_arch_name());
         snprintf(out->gpu_kind, sizeof(out->gpu_kind), "%s", pc_gpu_vendor_name(info.vendor));
@@ -636,6 +698,7 @@ void pc_metal_query_caps(PcMetalCaps *out) {
         out->recommended_working_set = info.recommended_working_set;
         out->max_texture_dim = policy.max_texture_dim;
         out->max_gpu_scale = policy.max_scale;
+        out->default_gpu_scale = policy.default_scale;
         snprintf(out->scale_reason, sizeof(out->scale_reason), "%s", policy.reason);
         out->metal_fx_spatial = mfx.spatial;
         out->metal_fx_temporal = mfx.temporal;
@@ -643,13 +706,6 @@ void pc_metal_query_caps(PcMetalCaps *out) {
         if (mfx.reason[0] != 0) snprintf(out->reason, sizeof(out->reason), "%s", mfx.reason);
         [device release];
     }
-}
-
-static void metal_fx_reason(const PcGpuDeviceInfo *info, const PcMetalFxProbe *probe, const char *kind, char *out,
-                            size_t n) {
-    if (!probe->os_supports) snprintf(out, n, "needs macOS 13 or later");
-    else if (info->vendor == PC_GPU_VENDOR_INTEL) snprintf(out, n, "MetalFX is not supported on Intel GPUs");
-    else snprintf(out, n, "graphics device does not support %s", kind);
 }
 
 void pc_metal_query_upscaler_caps(PcUpscalerCaps *out, PcUpscaler selected, PcUpscalerQuality quality) {
@@ -684,7 +740,7 @@ void pc_metal_query_upscaler_caps(PcUpscalerCaps *out, PcUpscaler selected, PcUp
         }
         fill_device_info(device, &info);
         fill_metalfx_probe(device, &probe);
-        pc_gpu_scale_policy(&info, 12u, &policy);
+        pc_gpu_scale_policy(&info, policy_bpp(&info), &policy);
         pc_metal_fx_caps_policy(&info, &probe, &mfx);
         snprintf(out->architecture, sizeof(out->architecture), "%s", info.arch != NULL ? info.arch : pc_gpu_arch_name());
         snprintf(out->gpu_kind, sizeof(out->gpu_kind), "%s", pc_gpu_vendor_name(info.vendor));
@@ -692,6 +748,7 @@ void pc_metal_query_upscaler_caps(PcUpscalerCaps *out, PcUpscaler selected, PcUp
         out->recommended_working_set = (unsigned long long)info.recommended_working_set;
         out->max_texture_dim = policy.max_texture_dim;
         out->max_gpu_scale = policy.max_scale;
+        out->default_gpu_scale = policy.default_scale;
         snprintf(out->gpu_scale_reason, sizeof(out->gpu_scale_reason), "%s", policy.reason);
         if (fsr != NULL) {
             fsr->available = 1;
@@ -700,12 +757,12 @@ void pc_metal_query_upscaler_caps(PcUpscalerCaps *out, PcUpscaler selected, PcUp
         if (spatial != NULL) {
             spatial->available = mfx.spatial;
             if (mfx.spatial) spatial->reason[0] = 0;
-            else metal_fx_reason(&info, &probe, "MetalFX", spatial->reason, sizeof(spatial->reason));
+            else snprintf(spatial->reason, sizeof(spatial->reason), "%s", mfx.reason);
         }
         if (temporal != NULL) {
             temporal->available = mfx.temporal;
             if (mfx.temporal) temporal->reason[0] = 0;
-            else metal_fx_reason(&info, &probe, "MetalFX Temporal", temporal->reason, sizeof(temporal->reason));
+            else snprintf(temporal->reason, sizeof(temporal->reason), "%s", mfx.reason);
             out->metalfx_temporal_reactive = mfx.temporal && mfx.temporal_reactive ? 1 : 0;
         }
         [device release];
@@ -1096,7 +1153,11 @@ static int ensure_mfx_scaler(PcMetalPresenter *p, u32 in_w, u32 in_h, u32 out_w,
         p->mfx_tex = nil;
     }
     p->mfx_in_w = p->mfx_in_h = p->mfx_out_w = p->mfx_out_h = 0;
-    if (@available(macOS 13.0, *)) {
+#if !PC_METALFX
+    set_err(err, err_size, "MetalFX is not available in this build (the iOS Simulator SDK has no MetalFX framework)");
+    return -1;
+#else
+    if (@available(iOS 16.0, macOS 13.0, *)) {
         if (![MTLFXSpatialScalerDescriptor supportsDevice:p->device]) {
             set_err(err, err_size, "graphics device does not support MetalFX");
             return -1;
@@ -1134,8 +1195,9 @@ static int ensure_mfx_scaler(PcMetalPresenter *p, u32 in_w, u32 in_h, u32 out_w,
         p->mfx_out_h = out_h;
         return 0;
     }
-    set_err(err, err_size, "MetalFX needs macOS 13 or later");
+    set_err(err, err_size, "MetalFX needs macOS 13 / iOS 16 or later");
     return -1;
+#endif
 }
 
 static int ensure_tex_generic(PcMetalPresenter *p, id<MTLTexture> *tex, u32 *tw, u32 *th, u32 w, u32 h,
@@ -1197,7 +1259,11 @@ static int ensure_mfx_temporal_scaler(PcMetalPresenter *p, u32 in_w, u32 in_h, u
         return 0;
     }
     release_mfx_temporal_scaler(p);
-    if (@available(macOS 13.0, *)) {
+#if !PC_METALFX
+    set_err(err, err_size, "MetalFX is not available in this build (the iOS Simulator SDK has no MetalFX framework)");
+    return -1;
+#else
+    if (@available(iOS 16.0, macOS 13.0, *)) {
         if (![MTLFXTemporalScalerDescriptor supportsDevice:p->device]) {
             set_err(err, err_size, "graphics device does not support MetalFX temporal scaling");
             return -1;
@@ -1219,7 +1285,7 @@ static int ensure_mfx_temporal_scaler(PcMetalPresenter *p, u32 in_w, u32 in_h, u
                 d.outputWidth = out_w;
                 d.outputHeight = out_h;
                 d.autoExposureEnabled = NO;
-                if (@available(macOS 14.4, *)) {
+                if (@available(iOS 17.4, macOS 14.4, *)) {
                     if (try_reactive) {
                         d.reactiveMaskTextureEnabled = YES;
                         d.reactiveMaskTextureFormat = MTLPixelFormatR8Unorm;
@@ -1260,8 +1326,9 @@ static int ensure_mfx_temporal_scaler(PcMetalPresenter *p, u32 in_w, u32 in_h, u
             return 0;
         }
     }
-    set_err(err, err_size, "MetalFX needs macOS 13 or later");
+    set_err(err, err_size, "MetalFX needs macOS 13 / iOS 16 or later");
     return -1;
+#endif
 }
 
 static int encode_temporal_inputs(PcMetalPresenter *p, id<MTLCommandBuffer> cmd, const PcDisplayArea *area,
@@ -1345,12 +1412,18 @@ static int encode_mfx_temporal(PcMetalPresenter *p, id<MTLCommandBuffer> cmd, co
                                p->temporal_reactive_mask, err, err_size) != 0) {
         return -1;
     }
-    if (@available(macOS 13.0, *)) {
+#if !PC_METALFX
+    (void)reset;
+    (void)out_tex;
+    set_err(err, err_size, "MetalFX is not available in this build (the iOS Simulator SDK has no MetalFX framework)");
+    return -1;
+#else
+    if (@available(iOS 16.0, macOS 13.0, *)) {
         id<MTLFXTemporalScaler> scaler = (id<MTLFXTemporalScaler>)p->mfx_temporal_scaler;
         scaler.colorTexture = p->temporal_color_tex;
         scaler.depthTexture = p->temporal_depth_tex;
         scaler.motionTexture = p->temporal_motion_tex;
-        if (@available(macOS 14.4, *)) {
+        if (@available(iOS 17.4, macOS 14.4, *)) {
             if (p->temporal_reactive_mask) scaler.reactiveMaskTexture = p->temporal_reactive_tex;
         }
         scaler.inputContentWidth = in_w;
@@ -1369,8 +1442,9 @@ static int encode_mfx_temporal(PcMetalPresenter *p, id<MTLCommandBuffer> cmd, co
         p->temporal_frame.reset = 0;
         return 0;
     }
-    set_err(err, err_size, "MetalFX needs macOS 13 or later");
+    set_err(err, err_size, "MetalFX needs macOS 13 / iOS 16 or later");
     return -1;
+#endif
 }
 
 /* FSR 1 EASU + RCAS from an RGBA8 Metal texture (the software picture or the R1 GPU display source) into the
@@ -1442,7 +1516,14 @@ static int encode_mfx(PcMetalPresenter *p, id<MTLCommandBuffer> cmd, id<MTLTextu
         return -1;
     }
     if (ensure_mfx_scaler(p, in_w, in_h, (u32)r.w, (u32)r.h, err, err_size) != 0) return -1;
-    if (@available(macOS 13.0, *)) {
+#if !PC_METALFX
+    (void)cmd;
+    (void)input;
+    (void)out_tex;
+    set_err(err, err_size, "MetalFX is not available in this build (the iOS Simulator SDK has no MetalFX framework)");
+    return -1;
+#else
+    if (@available(iOS 16.0, macOS 13.0, *)) {
         id<MTLFXSpatialScaler> scaler = (id<MTLFXSpatialScaler>)p->mfx_scaler;
         scaler.colorTexture = input;
         scaler.inputContentWidth = in_w;
@@ -1452,8 +1533,9 @@ static int encode_mfx(PcMetalPresenter *p, id<MTLCommandBuffer> cmd, id<MTLTextu
         *out_tex = p->mfx_tex;
         return 0;
     }
-    set_err(err, err_size, "MetalFX needs macOS 13 or later");
+    set_err(err, err_size, "MetalFX needs macOS 13 / iOS 16 or later");
     return -1;
+#endif
 }
 
 /* R1 GPU display resolved to an N x N (the scaled VRAM factor) texture of the display area: what an upscaler consumes. */
@@ -1507,6 +1589,9 @@ int pc_metal_presenter_render(PcMetalPresenter *p, const u8 *rgb, u32 w, u32 h, 
         set_err(err, err_size, "no Metal presenter");
         return -1;
     }
+    if (p->suspended) {
+        return 0;   /* lifecycle inactive: nothing is drawn or presented until resumed */
+    }
     if (rgb == NULL || w == 0 || h == 0) {
         set_err(err, err_size, "an empty picture");
         return -1;
@@ -1545,7 +1630,15 @@ int pc_metal_presenter_render(PcMetalPresenter *p, const u8 *rgb, u32 w, u32 h, 
             p->pending = nil;
         }
         id<CAMetalDrawable> drawable = [p->layer nextDrawable];
-        if (drawable == nil) return 0;  /* occluded/minimised: no frame to present */
+        if (drawable == nil) {
+            static int nil_logged;
+            if (!nil_logged) {
+                nil_logged = 1;
+                PC_LOG_WARN("metal", "nextDrawable nil layer=%.0fx%.0f bounds=%.0fx%.0f", p->layer.drawableSize.width,
+                            p->layer.drawableSize.height, p->layer.bounds.size.width, p->layer.bounds.size.height);
+            }
+            return 0;  /* occluded/minimised: no frame to present */
+        }
         id<MTLCommandBuffer> cmd = [p->queue commandBuffer];
         if (cmd == nil) {
             set_err(err, err_size, "cannot create a Metal command buffer");
@@ -1596,10 +1689,15 @@ int pc_metal_presenter_render(PcMetalPresenter *p, const u8 *rgb, u32 w, u32 h, 
 }
 
 static int mfx_spatial_supported(PcMetalPresenter *p) {
-    if (@available(macOS 13.0, *)) {
+#if !PC_METALFX
+    (void)p;
+    return 0;
+#else
+    if (@available(iOS 16.0, macOS 13.0, *)) {
         return [MTLFXSpatialScalerDescriptor supportsDevice:p->device] ? 1 : 0;
     }
     return 0;
+#endif
 }
 
 int pc_metal_presenter_render_gpu_ex(PcMetalPresenter *p, void *color_texture, void *raw_texture, void *depth_texture,
@@ -1608,6 +1706,9 @@ int pc_metal_presenter_render_gpu_ex(PcMetalPresenter *p, void *color_texture, v
     if (p == NULL) {
         set_err(err, err_size, "no Metal presenter");
         return -1;
+    }
+    if (p->suspended) {
+        return 0;   /* lifecycle inactive: no drawable acquisition while backgrounded */
     }
     if (color_texture == NULL || raw_texture == NULL || area == NULL || area->w == 0 || area->h == 0) {
         set_err(err, err_size, "an empty GPU display area");
@@ -1640,7 +1741,16 @@ int pc_metal_presenter_render_gpu_ex(PcMetalPresenter *p, void *color_texture, v
             p->pending = nil;
         }
         id<CAMetalDrawable> drawable = [p->layer nextDrawable];
-        if (drawable == nil) return 0;
+        if (drawable == nil) {
+            static int nil_gpu_logged;
+            if (!nil_gpu_logged) {
+                nil_gpu_logged = 1;
+                PC_LOG_WARN("metal", "GPU nextDrawable nil layer=%.0fx%.0f bounds=%.0fx%.0f",
+                            p->layer.drawableSize.width, p->layer.drawableSize.height, p->layer.bounds.size.width,
+                            p->layer.bounds.size.height);
+            }
+            return 0;
+        }
         id<MTLCommandBuffer> cmd = [p->queue commandBuffer];
         if (cmd == nil) {
             set_err(err, err_size, "cannot create a Metal command buffer");
@@ -1794,6 +1904,17 @@ int pc_metal_presenter_set_upscaler(PcMetalPresenter *p, PcUpscaler upscaler, ch
         set_err(err, err_size, "unknown Metal upscaler option %d", (int)upscaler);
         return -1;
     }
+    if (upscaler != PC_UPSCALER_OFF) {
+        PcUpscalerCaps caps;
+        PcUpscalerMenuEntry *entry;
+        pc_metal_query_upscaler_caps(&caps, upscaler, p->config.upscaler_quality);
+        entry = pc_upscaler_caps_entry(&caps, upscaler);
+        if (entry == NULL || !entry->selectable || !entry->available) {
+            set_err(err, err_size, "upscaler %s unavailable: %s", pc_upscaler_name(upscaler),
+                    entry != NULL && entry->reason[0] ? entry->reason : "not supported");
+            return -1;
+        }
+    }
     if (upscaler == PC_UPSCALER_METALFX_TEMPORAL && p->temporal_input_pipeline == nil) {
         id<MTLLibrary> library = make_upscaler_library(p, err, err_size);
         if (library == nil) return -1;
@@ -1863,6 +1984,50 @@ int pc_metal_presenter_temporal_reactive_mask(const PcMetalPresenter *p) {
     return p != NULL ? p->temporal_reactive_mask : 0;
 }
 
+void pc_metal_presenter_set_suspended(PcMetalPresenter *p, int suspended) {
+    if (p == NULL) return;
+    @autoreleasepool {
+        if (suspended) {
+            p->suspended = 1;
+            /* Drop any encoded-but-unpresented frame and its drawable: a backgrounded app must not hold or
+             * later present a stale CAMetalDrawable. */
+            if (p->pending_drawable != nil) {
+                [p->pending_drawable release];
+                p->pending_drawable = nil;
+            }
+            if (p->pending != nil) {
+                [p->pending release];
+                p->pending = nil;
+            }
+            p->temporal_pending_reset = 1;
+            p->temporal_last_serial = 0;
+        } else {
+            p->suspended = 0;
+            if (p->pending_drawable != nil) {
+                [p->pending_drawable release];
+                p->pending_drawable = nil;
+            }
+            if (p->pending != nil) {
+                [p->pending release];
+                p->pending = nil;
+            }
+            /* Re-read the drawable size after the foreground transition; nextDrawable is acquired fresh on the
+             * next render (it returns nil harmlessly while there is no drawable). */
+            sync_drawable_size(p);
+            p->temporal_pending_reset = 1;
+            p->temporal_last_serial = 0;
+        }
+    }
+}
+
+void pc_metal_presenter_low_memory(PcMetalPresenter *p) {
+    if (p == NULL) return;
+    /* The upload scratch buffer is reallocated on the next software-path render; the textures are live state. */
+    free(p->rgba);
+    p->rgba = NULL;
+    p->rgba_size = 0;
+}
+
 int pc_metal_presenter_present(PcMetalPresenter *p, char *err, size_t err_size) {
     int failed = 0;
 
@@ -1870,12 +2035,23 @@ int pc_metal_presenter_present(PcMetalPresenter *p, char *err, size_t err_size) 
         set_err(err, err_size, "no Metal presenter");
         return -1;
     }
+    if (p->suspended) {
+        return 0;
+    }
     if (p->pending == nil) return 0;
     @autoreleasepool {
         id<MTLCommandBuffer> cmd = p->pending;
         id<CAMetalDrawable> drawable = p->pending_drawable;
         p->pending = nil;
         p->pending_drawable = nil;
+        {
+            static int first_present_logged;
+            if (!first_present_logged) {
+                first_present_logged = 1;
+                PC_LOG_INFO("metal", "first present committed: drawable=%ux%u layer=%.0fx%.0f", p->drawable_w,
+                            p->drawable_h, p->layer.drawableSize.width, p->layer.drawableSize.height);
+            }
+        }
         [cmd presentDrawable:drawable];
         [cmd commit];
         [cmd waitUntilScheduled];

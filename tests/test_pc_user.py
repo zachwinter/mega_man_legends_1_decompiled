@@ -58,11 +58,16 @@ int main(int argc, char **argv) {
     PcUserPlatform platform = PC_USER_PLATFORM_NATIVE;
     if (platform_name != NULL && strcmp(platform_name, "xdg") == 0) platform = PC_USER_PLATFORM_XDG;
     if (platform_name != NULL && strcmp(platform_name, "macos") == 0) platform = PC_USER_PLATFORM_MACOS;
+    if (platform_name != NULL && strcmp(platform_name, "ios") == 0) platform = PC_USER_PLATFORM_IOS;
     if (pc_user_paths_for(platform, &paths, err, sizeof(err)) != 0) {
         fprintf(stderr, "%s\n", err); return 2;
     }
     printf("config=%s\ndata=%s\ncard=%s\ncard2_default=%s\n", paths.config, paths.data, paths.card1, paths.card2);
     if (argc > 1 && strcmp(argv[1], "paths") == 0) return 0;
+    if (argc > 1 && strcmp(argv[1], "roots") == 0) {
+        printf("documents=%s\napp_support=%s\n", paths.documents, paths.app_support);
+        return 0;
+    }
     if (pc_user_config_load(paths.config, &config, &created, err, sizeof(err)) != 0) {
         fprintf(stderr, "%s\n", err); return 2;
     }
@@ -78,6 +83,62 @@ int main(int argc, char **argv) {
             strcpy(config.card1, argv[2]);
             strcpy(config.card2_path, argv[3]);
             strcpy(config.disc, argv[4]);
+        }
+        if (strcmp(argv[1], "touchedit") == 0) {
+            config.touch_enabled = 0;
+            config.touch_opacity = 80;
+            config.touch_scale = 125;
+            strcpy(config.touch_layout, "rotary");
+            config.touch_deadzone = 35;
+            config.touch_lefty = 1;
+            config.touch_camera_drag = 1;
+            config.touch_haptic = 0;
+            config.touch_rotary_gain = 150;
+            config.touch_rotary_threshold = 45;
+            config.touch_rotary_hysteresis = 12;
+            config.touch_rotary_deadzone = 3;
+            config.touch_rotary_activation = 40;
+            config.touch_rotary_invert = 1;
+            strcpy(config.touch_rotary_camera, "pulse");
+            config.touch_rotary_pulse_period = 10;
+            config.touch_rotary_pulse_duty = 30;
+        }
+        if (strcmp(argv[1], "motiontouchedit") == 0) {
+            config.motion_enabled = 1;
+            strcpy(config.motion_mode, "both");
+            strcpy(config.motion_camera_source, "twist");
+            config.motion_tilt_sensitivity = 150;
+            config.motion_tilt_full_scale = 40;
+            config.motion_tilt_deadzone = 12;
+            config.motion_tilt_hysteresis = 5;
+            config.motion_invert_x = 1;
+            config.motion_invert_y = 1;
+            config.motion_smoothing_ms = 120;
+            config.motion_rotation_full_scale = 200;
+            config.motion_camera_sensitivity = 130;
+            config.motion_camera_threshold = 45;
+            config.motion_camera_hysteresis = 15;
+            config.motion_camera_pulse = 1;
+            config.motion_camera_pulse_period = 12;
+            config.motion_camera_pulse_duty = 40;
+            config.motion_recenter_on_start = 0;
+            config.motion_debug = 1;
+            config.motion_debug_interval = 15;
+            config.motion_gesture_hold_ms = 120;
+            strcpy(config.motion_lift_button, "triangle");
+            config.motion_lift_threshold = 50;
+            config.motion_lift_confirm_frames = 3;
+            config.motion_lift_cooldown_ms = 500;
+            strcpy(config.motion_shake_button, "circle");
+            config.motion_shake_threshold = 80;
+            config.motion_shake_window_ms = 240;
+            config.motion_shake_cooldown_ms = 600;
+            strcpy(config.motion_twist_button, "square");
+            config.motion_twist_threshold = 120;
+            config.motion_twist_cooldown_ms = 700;
+            strcpy(config.motion_flick_button, "l1");
+            config.motion_flick_threshold = 240;
+            config.motion_flick_cooldown_ms = 450;
         }
         if (strcmp(argv[1], "fail") == 0) {
             const struct rlimit limit = {8, 8};
@@ -95,6 +156,36 @@ int main(int argc, char **argv) {
     printf("monitor=%d\nfilter=%d\nfit=%d\nrenderer=%s\nvolume=%d\nmute=%d\n",
            config.monitor, config.filter, config.fit, config.renderer, config.volume, config.mute);
     printf("card1=%s\ncard2=%d\ncard2_path=%s\nskip=%d\n", config.card1, config.card2, config.card2_path, config.skip);
+    printf("touch.enabled=%d\ntouch.opacity=%d\ntouch.scale=%d\ntouch.layout=%s\n",
+           config.touch_enabled, config.touch_opacity, config.touch_scale, config.touch_layout);
+    printf("touch.deadzone=%d\ntouch.lefty=%d\ntouch.camera_drag=%d\ntouch.haptic=%d\n",
+           config.touch_deadzone, config.touch_lefty, config.touch_camera_drag, config.touch_haptic);
+    printf("touch.rotary_gain=%d\ntouch.rotary_threshold=%d\ntouch.rotary_hysteresis=%d\ntouch.rotary_deadzone=%d\n",
+           config.touch_rotary_gain, config.touch_rotary_threshold, config.touch_rotary_hysteresis,
+           config.touch_rotary_deadzone);
+    printf("touch.rotary_activation=%d\ntouch.rotary_invert=%d\ntouch.rotary_camera=%s\n",
+           config.touch_rotary_activation, config.touch_rotary_invert, config.touch_rotary_camera);
+    printf("touch.rotary_pulse_period=%d\ntouch.rotary_pulse_duty=%d\n",
+           config.touch_rotary_pulse_period, config.touch_rotary_pulse_duty);
+    printf("motion.enabled=%d\nmotion.mode=%s\nmotion.camera_source=%s\n",
+           config.motion_enabled, config.motion_mode, config.motion_camera_source);
+    printf("motion.tilt=%d/%d/%d/%d\ninvert=%d/%d\nsmoothing=%d\nrotation=%d\n",
+           config.motion_tilt_sensitivity, config.motion_tilt_full_scale, config.motion_tilt_deadzone,
+           config.motion_tilt_hysteresis, config.motion_invert_x, config.motion_invert_y,
+           config.motion_smoothing_ms, config.motion_rotation_full_scale);
+    printf("motion.camera=%d/%d/%d/%d/%d/%d\n",
+           config.motion_camera_sensitivity, config.motion_camera_threshold, config.motion_camera_hysteresis,
+           config.motion_camera_pulse, config.motion_camera_pulse_period, config.motion_camera_pulse_duty);
+    printf("motion.misc=%d/%d/%d/%d\n", config.motion_recenter_on_start, config.motion_debug,
+           config.motion_debug_interval, config.motion_gesture_hold_ms);
+    printf("motion.lift=%s/%d/%d/%d\n", config.motion_lift_button, config.motion_lift_threshold,
+           config.motion_lift_confirm_frames, config.motion_lift_cooldown_ms);
+    printf("motion.shake=%s/%d/%d/%d\n", config.motion_shake_button, config.motion_shake_threshold,
+           config.motion_shake_window_ms, config.motion_shake_cooldown_ms);
+    printf("motion.twist=%s/%d/%d\n", config.motion_twist_button, config.motion_twist_threshold,
+           config.motion_twist_cooldown_ms);
+    printf("motion.flick=%s/%d/%d\n", config.motion_flick_button, config.motion_flick_threshold,
+           config.motion_flick_cooldown_ms);
     for (i = 0; i < PC_USER_RECENT_MAX; i++) printf("recent%d=%s\n", i + 1, config.recent[i]);
     for (i = 0; i < PC_USER_BUTTONS; i++) {
         printf("key.%s=%s\npad.%s=%s\n", pc_user_button_name(i), config.keyboard[i], pc_user_button_name(i), config.gamepad[i]);
@@ -282,6 +373,67 @@ def test_macos_long_paths_fail_without_truncation(parser, player_env):
     assert p.returncode == 2 and "shorter than" in p.stderr
 
 
+def ios_env(player_env, home):
+    env = {**player_env, "MML_TEST_PLATFORM": "ios", "HOME": str(home)}
+    return env
+
+
+def test_ios_paths_use_container_documents_and_ignore_xdg(parser, player_env, tmp_path):
+    """iOS paths stay inside the app container under Documents/Mega Man Legends PC; absolute XDG overrides are ignored."""
+    home = tmp_path / "Containers/Data/Application/ABCDEF"
+    env = {**ios_env(player_env, home),
+           "XDG_CONFIG_HOME": str(tmp_path / "outside-config"),
+           "XDG_DATA_HOME": str(tmp_path / "outside-data")}
+    p = run([parser, "paths"], env=env, cwd=tmp_path)
+    assert p.returncode == 0, p.stderr
+    base = home / "Documents" / f"{APP_NAME} PC"
+    values = dict(line.split("=", 1) for line in p.stdout.splitlines())
+    assert values == {"config": f"{base}/config.ini", "data": str(base),
+                      "card": f"{base}/card1.mcd", "card2_default": f"{base}/card2.mcd"}
+    assert not home.exists() and not (tmp_path / "outside-config").exists() and not (tmp_path / "outside-data").exists()
+    p = run([parser, "roots"], env=env, cwd=tmp_path)
+    assert p.returncode == 0, p.stderr
+    roots = dict(line.split("=", 1) for line in p.stdout.splitlines())
+    assert roots["documents"] == f"{home}/Documents"
+    assert roots["app_support"] == f"{home}/Library/Application Support/{APP_NAME} PC"
+
+
+def test_ios_first_use_creates_config_in_container_and_persists(parser, player_env, tmp_path):
+    home = tmp_path / "Containers/Data/Application/ABCDEF"
+    env = ios_env(player_env, home)
+    p = run([parser], env=env, cwd=tmp_path)
+    assert p.returncode == 0, p.stderr
+    got = dict(line.split("=", 1) for line in p.stdout.splitlines())
+    base = home / "Documents" / f"{APP_NAME} PC"
+    path = base / "config.ini"
+    assert got["config"] == str(path) and got["card"] == str(base / "card1.mcd")
+    assert got["created"] == "1" and path.is_file()
+    assert not (home / "Library").exists() and not (base / "card1.mcd").exists()
+    before = path.read_bytes()
+    again, warnings = parsed(parser, env)
+    assert not warnings and again["created"] == "0" and path.read_bytes() == before
+    path.write_text('disc=discs/MML.chd\n[cards]\ncard1="saves/my card.mcd"\n')
+    got, warnings = parsed(parser, env)
+    assert not warnings
+    assert got["disc"] == str(base / "discs/MML.chd")
+    assert got["card1"] == str(base / "saves/my card.mcd")
+
+
+def test_ios_missing_or_relative_home_is_an_error(parser, player_env):
+    for home in (None, "relative/path"):
+        env = ios_env(player_env, home if home is not None else "/unused")
+        if home is None:
+            env.pop("HOME")
+        p = run([parser], env=env)
+        assert p.returncode == 2 and "iOS player paths" in p.stderr and "Documents" in p.stderr
+
+
+def test_ios_long_paths_fail_without_truncation(parser, player_env):
+    env = ios_env(player_env, "/" + "x" * 4080)
+    p = run([parser], env=env)
+    assert p.returncode == 2 and "shorter than" in p.stderr
+
+
 def test_settings_whitespace_relative_disc_and_all_buttons(parser, player_env):
     names = "select l3 r3 start up right down left l2 r2 l1 r1 triangle circle cross square".split()
     path = settings(player_env, " ; comment\r\n[game]\r\n disc = images/my disc.chd \r\nscale=8\nfullscreen=true\naudio_latency=180\n"
@@ -292,6 +444,147 @@ def test_settings_whitespace_relative_disc_and_all_buttons(parser, player_env):
     assert got["disc"] == str(path.parent / "images/my disc.chd")
     assert (got["scale"], got["fullscreen"], got["latency"]) == ("8", "1", "180")
     assert all(got[f"key.{n}"] == "Space" and got[f"pad.{n}"] == "south" for n in names)
+
+
+def test_touch_settings_defaults_parse_save_and_validation(parser, player_env):
+    """issues #29/#32: [touch] keys parse, clamp via the same invalid-value rules and persist through save."""
+    got, warnings = parsed(parser, player_env)
+    assert not warnings
+    assert (got["touch.enabled"], got["touch.opacity"], got["touch.scale"]) == ("1", "55", "100")
+    assert got["touch.layout"] == "dpad"
+    assert (got["touch.deadzone"], got["touch.lefty"], got["touch.camera_drag"], got["touch.haptic"]) == ("20", "0", "0", "1")
+    assert (got["touch.rotary_gain"], got["touch.rotary_threshold"], got["touch.rotary_hysteresis"],
+            got["touch.rotary_deadzone"]) == ("100", "30", "8", "1")
+    assert (got["touch.rotary_activation"], got["touch.rotary_invert"], got["touch.rotary_camera"]) == ("35", "0", "hold")
+    assert (got["touch.rotary_pulse_period"], got["touch.rotary_pulse_duty"]) == ("8", "50")
+
+    settings(player_env, "[touch]\nenabled=0\nopacity=80\nscale=125\nlayout=rotary\n"
+                        "deadzone=35\nlefty=1\ncamera_drag=1\nhaptic=0\n"
+                        "rotary_gain=150\nrotary_threshold=45\nrotary_hysteresis=12\nrotary_deadzone=3\n"
+                        "rotary_activation=40\nrotary_invert=1\nrotary_camera=pulse\n"
+                        "rotary_pulse_period=10\nrotary_pulse_duty=30\n")
+    got, warnings = parsed(parser, player_env)
+    assert not warnings
+    assert (got["touch.enabled"], got["touch.opacity"], got["touch.scale"]) == ("0", "80", "125")
+    assert got["touch.layout"] == "rotary"
+    assert (got["touch.deadzone"], got["touch.lefty"], got["touch.camera_drag"], got["touch.haptic"]) == ("35", "1", "1", "0")
+    assert (got["touch.rotary_gain"], got["touch.rotary_threshold"], got["touch.rotary_hysteresis"],
+            got["touch.rotary_deadzone"]) == ("150", "45", "12", "3")
+    assert (got["touch.rotary_activation"], got["touch.rotary_invert"], got["touch.rotary_camera"]) == ("40", "1", "pulse")
+    assert (got["touch.rotary_pulse_period"], got["touch.rotary_pulse_duty"]) == ("10", "30")
+
+    settings(player_env, "[touch]\nopacity=0\nscale=999\nlayout=keyboard\ndeadzone=-1\nlefty=2\n"
+                        "rotary_gain=24\nrotary_threshold=181\nrotary_hysteresis=91\nrotary_deadzone=46\n"
+                        "rotary_activation=101\nrotary_invert=2\nrotary_camera=camera\n"
+                        "rotary_pulse_period=1\nrotary_pulse_duty=4\n")
+    got, warnings = parsed(parser, player_env)
+    assert (got["touch.opacity"], got["touch.scale"], got["touch.layout"], got["touch.deadzone"], got["touch.lefty"]) == (
+        "55", "100", "dpad", "20", "0")
+    assert (got["touch.rotary_gain"], got["touch.rotary_threshold"], got["touch.rotary_hysteresis"],
+            got["touch.rotary_deadzone"]) == ("100", "30", "8", "1")
+    assert (got["touch.rotary_activation"], got["touch.rotary_invert"], got["touch.rotary_camera"]) == ("35", "0", "hold")
+    assert (got["touch.rotary_pulse_period"], got["touch.rotary_pulse_duty"]) == ("8", "50")
+    assert len(warnings.splitlines()) == 14
+    assert all("invalid" in line for line in warnings.splitlines())
+
+    settings(player_env, "")
+    p = run([parser, "touchedit"], env=player_env)
+    assert p.returncode == 0, p.stderr
+    got, warnings = parsed(parser, player_env)
+    assert not warnings
+    assert (got["touch.enabled"], got["touch.opacity"], got["touch.scale"], got["touch.layout"]) == ("0", "80", "125", "rotary")
+    assert (got["touch.deadzone"], got["touch.lefty"], got["touch.camera_drag"], got["touch.haptic"]) == ("35", "1", "1", "0")
+    assert (got["touch.rotary_gain"], got["touch.rotary_threshold"], got["touch.rotary_hysteresis"],
+            got["touch.rotary_deadzone"]) == ("150", "45", "12", "3")
+    assert (got["touch.rotary_activation"], got["touch.rotary_invert"], got["touch.rotary_camera"]) == ("40", "1", "pulse")
+    assert (got["touch.rotary_pulse_period"], got["touch.rotary_pulse_duty"]) == ("10", "30")
+    path = Path(player_env["XDG_CONFIG_HOME"]) / "mml-pc/config.ini"
+    saved = path.read_text()
+    assert "enabled=0" in saved and "layout=rotary" in saved and "camera_drag=1" in saved
+    assert "rotary_camera=pulse" in saved and "rotary_threshold=45" in saved and "rotary_invert=1" in saved
+
+
+def test_motion_settings_defaults_parse_save_and_validation(parser, player_env):
+    """issue #33: [motion] defaults off, keys parse/clamp, persist through save and validate buttons/modes."""
+    got, warnings = parsed(parser, player_env)
+    assert not warnings
+    assert (got["motion.enabled"], got["motion.mode"], got["motion.camera_source"]) == ("0", "off", "roll")
+    assert got["motion.tilt"] == "100/30/8/3"
+    assert got["invert"] == "0/0" and got["smoothing"] == "60" and got["rotation"] == "120"
+    assert got["motion.camera"] == "100/35/10/0/8/50"
+    assert got["motion.misc"] == "1/0/30/90"
+    assert got["motion.lift"] == "cross/35/2/350"
+    assert got["motion.shake"] == "none/60/180/400"
+    assert got["motion.twist"] == "none/90/400"
+    assert got["motion.flick"] == "none/180/300"
+
+    settings(player_env, "[motion]\nenabled=1\nmode=both\ncamera_source=twist\n"
+                        "tilt_sensitivity=150\ntilt_full_scale=40\ntilt_deadzone=12\ntilt_hysteresis=5\n"
+                        "invert_x=1\ninvert_y=1\nsmoothing_ms=120\nrotation_full_scale=200\n"
+                        "camera_sensitivity=130\ncamera_threshold=45\ncamera_hysteresis=15\n"
+                        "camera_pulse=1\ncamera_pulse_period=12\ncamera_pulse_duty=40\n"
+                        "recenter_on_start=0\ndebug=1\ndebug_interval=15\ngesture_hold_ms=120\n"
+                        "lift_button=triangle\nlift_threshold=50\nlift_confirm_frames=3\nlift_cooldown_ms=500\n"
+                        "shake_button=circle\nshake_threshold=80\nshake_window_ms=240\nshake_cooldown_ms=600\n"
+                        "twist_button=square\ntwist_threshold=120\ntwist_cooldown_ms=700\n"
+                        "flick_button=l1\nflick_threshold=240\nflick_cooldown_ms=450\n")
+    got, warnings = parsed(parser, player_env)
+    assert not warnings
+    assert (got["motion.enabled"], got["motion.mode"], got["motion.camera_source"]) == ("1", "both", "twist")
+    assert got["motion.tilt"] == "150/40/12/5" and got["invert"] == "1/1"
+    assert got["smoothing"] == "120" and got["rotation"] == "200"
+    assert got["motion.camera"] == "130/45/15/1/12/40"
+    assert got["motion.misc"] == "0/1/15/120"
+    assert got["motion.lift"] == "triangle/50/3/500"
+    assert got["motion.shake"] == "circle/80/240/600"
+    assert got["motion.twist"] == "square/120/700"
+    assert got["motion.flick"] == "l1/240/450"
+
+    settings(player_env, "[motion]\nenabled=2\nmode=spin\ncamera_source=flick\ntilt_sensitivity=24\n"
+                        "tilt_full_scale=81\ntilt_deadzone=46\ntilt_hysteresis=31\ninvert_x=2\ninvert_y=-1\n"
+                        "smoothing_ms=501\nrotation_full_scale=721\ncamera_sensitivity=25x\n"
+                        "camera_threshold=4\ncamera_hysteresis=51\ncamera_pulse=2\ncamera_pulse_period=1\n"
+                        "camera_pulse_duty=4\nrecenter_on_start=3\ndebug=2\ndebug_interval=0\n"
+                        "gesture_hold_ms=19\nlift_button=select+start\nlift_threshold=9\n"
+                        "lift_confirm_frames=11\nlift_cooldown_ms=49\nshake_button=jump\n"
+                        "shake_threshold=151\nshake_window_ms=29\nshake_cooldown_ms=2001\n"
+                        "twist_button=none\ntwist_threshold=14\ntwist_cooldown_ms=49\n"
+                        "flick_button=run\nflick_threshold=29\nflick_cooldown_ms=2001\n")
+    got, warnings = parsed(parser, player_env)
+    assert (got["motion.enabled"], got["motion.mode"], got["motion.camera_source"]) == ("0", "off", "roll")
+    assert got["motion.tilt"] == "100/30/8/3" and got["invert"] == "0/0"
+    assert got["smoothing"] == "60" and got["rotation"] == "120"
+    assert got["motion.camera"] == "100/35/10/0/8/50"
+    assert got["motion.misc"] == "1/0/30/90"
+    assert got["motion.lift"] == "cross/35/2/350"
+    assert got["motion.shake"] == "none/60/180/400"
+    assert got["motion.twist"] == "none/90/400"
+    assert got["motion.flick"] == "none/180/300"
+    assert len(warnings.splitlines()) == 34
+
+    settings(player_env, "")
+    p = run([parser, "motiontouchedit"], env=player_env)
+    assert p.returncode == 0, p.stderr
+    got, warnings = parsed(parser, player_env)
+    assert not warnings
+    assert (got["motion.enabled"], got["motion.mode"], got["motion.camera_source"]) == ("1", "both", "twist")
+    assert got["motion.tilt"] == "150/40/12/5" and got["invert"] == "1/1"
+    assert got["smoothing"] == "120" and got["rotation"] == "200"
+    assert got["motion.camera"] == "130/45/15/1/12/40"
+    assert got["motion.misc"] == "0/1/15/120"
+    assert got["motion.lift"] == "triangle/50/3/500"
+    assert got["motion.shake"] == "circle/80/240/600"
+    assert got["motion.twist"] == "square/120/700"
+    assert got["motion.flick"] == "l1/240/450"
+    saved = (Path(player_env["XDG_CONFIG_HOME"]) / "mml-pc/config.ini").read_text()
+    assert "[motion]" in saved
+    for needle in ("motion_enabled", "enabled=1", "mode=both", "camera_source=twist", "lift_button=triangle",
+                   "shake_button=circle", "twist_button=square", "flick_button=l1", "tilt_deadzone=12",
+                   "camera_threshold=45", "debug=1"):
+        if needle == "motion_enabled":
+            assert "motion_enabled" not in saved
+        else:
+            assert needle in saved, needle
 
 
 @pytest.mark.parametrize("key,value,field,default", [
@@ -517,7 +810,7 @@ int main(void) {
     flags = run(["pkg-config", "--static", "--libs", "sdl3"], env=env)
     assert flags.returncode == 0, flags.stderr
     program = tmp_path / "sdl_probe"
-    c_sources = [source, "src/pc/sdl/video.c", "src/pc/sdl/pad_sdl.c", "src/pc/sdl/app_identity.c",
+    c_sources = [source, "src/pc/sdl/video.c", "src/pc/sdl/pad_sdl.c", "src/pc/runtime/touch_pad.c", "src/pc/runtime/motion_pad.c", "src/pc/runtime/pc_log.c", "src/pc/sdl/app_identity.c",
                  "src/pc/gpu/presenter.c", "src/pc/gpu/temporal.c"]
     common = ["-std=gnu17", "-Wall", "-Wextra", "-Werror", "-DVERSION_PC", "-DNON_MATCHING", "-Iinclude",
               "-Isrc/pc/runtime", "-Isrc/pc/sdl", f"-I{install}/include"]

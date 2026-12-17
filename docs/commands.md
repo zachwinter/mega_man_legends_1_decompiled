@@ -10,6 +10,7 @@ rows are unchanged. Run project Python as `.venv/bin/python` (see `CLAUDE.md`, "
 **macOS (issue #13, universal issue #24):** `make mac` (arm64 by default; `MAC_ARCH=x86_64|universal`, `MAC_ARCHS`), `make mac-universal`, `make mac-app`, `make dist-macos` (arm64 or `MAC_ARCH=universal`), `make dist-macos-universal`, `make mac-test` and `make mac-smoke` are supported on macOS; `make check` and the PS1 matching build/snapshot generation, `pc_functest`/`make pc-test`, the Redux oracle tools, `make pc-san`/`pc-san-test` and `make pc-check`/`make hygiene` stay Linux-only (see the macOS support section in [PC build, game and tests](commands/pc.md#macos-support-issue-13)).
 
 macOS build, metadata snapshot, app bundle and release packaging guide: [Building and playing on macOS](building-macos.md).
+iOS build, Simulator smoke, device compile/link spike, sandbox/lifecycle/audio/save/import runtime and Metal renderer/upscaler/iPhone scale policy (issues #25-#28): [Building and running on iOS](building-ios.md). Playing/importing your own disc image on iPhone/iPad: [Playing on iPhone and iPad](playing-iphone.md).
 
 **Index (split 2026-12-07, m7-docsplit1).** Each command has one row below: its name, one line of purpose and a link to its detail
 row in a group file under `docs/commands/` (moved verbatim). A new command's detail row goes in its group file, and its index row here
@@ -53,6 +54,10 @@ stays one line. The groups: [Build, check and setup](commands/build.md), [PC bui
 | `make mac-app [MAC_ARCH=arm64\|x86_64\|universal] [MAC_APP_VERSION=V] [MAC_APP_ARGS='...']` | macOS: build the signed `.app` bundle (Info.plist, icon, resources). | [pc](commands/pc.md#pc-check-and-build) |
 | `make mac-test [MAC_TEST_ARGS='...']` | macOS: run the Darwin runtime/unit pytest group (no disc or PS1 artifacts). | [pc](commands/pc.md#pc-check-and-build) |
 | `make mac-smoke [DISC=PATH] [PRESS=...]` | macOS: headless boot smoke with a built `pc_game` and the user's own disc. | [pc](commands/pc.md#pc-check-and-build) |
+| `make ios-sim`, `make ios-device`, `make ios-app`, `make ios-device-app`, `make ios-device-signed`, `make ios-device-ipa`, `make ios-device-check`, `make ios-device-signed-check`, `make ios-device-install`, `make ios-device-checklist`, `make ios-check-sim`, `make ios-check-device` | macOS/Xcode: iOS Simulator/device builds, app bundles, signing, IPA, validation checklist and bounded runs. | [pc](commands/pc.md#pc-check-and-build) |
+| `.venv/bin/python tools/pc/ios_app.py ...` | Build or verify the iOS app bundle (Simulator/device). | [pc](commands/pc.md#pc-check-and-build) |
+| `.venv/bin/python tools/pc/ios_device.py ...` | User-profile iOS device signing, IPA packaging, profile listing and devicectl install. | [pc](commands/pc.md#pc-check-and-build) |
+| `.venv/bin/python tools/pc/ios_device_check.py ...` | Repeatable iOS validation checklist, log analyzer and bounded Simulator/device perf runner. | [pc](commands/pc.md#pc-check-and-build) |
 | `.venv/bin/python tools/pc/macos_app.py ...` | Build or verify the macOS `.app` bundle. | [pc](commands/pc.md#pc-check-and-build) |
 | `make win` | the Windows build from Linux (m7-wincfg1, `docs/pc-windows.md` "Building"): `tools/pc/win/win_check.sh --build`: MinGW-w64 at `MML_MINGW` (default … | [release](commands/release.md#windows) |
 | `make win-check` | `make win`'s steps (`tools/pc/win/win_check.sh`), then checks that every program of `build/win/build.ninja`'s `all` target is a PE x86-64 image … | [release](commands/release.md#windows) |

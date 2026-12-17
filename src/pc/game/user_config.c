@@ -20,20 +20,21 @@ static const char *const buttons[PC_USER_BUTTONS] = {
 };
 
 typedef enum {
-    GAME, KEYBOARD, GAMEPAD, DISPLAY, AUDIO, CARDS, LAUNCHER, SECTION_COUNT,
+    GAME, KEYBOARD, GAMEPAD, DISPLAY, TOUCH, MOTION, AUDIO, CARDS, LAUNCHER, SECTION_COUNT,
     UNKNOWN_SECTION
 } Section;
 
 static const char *const sections[SECTION_COUNT] = {
-    "game", "keyboard", "gamepad", "display", "audio", "cards", "launcher"
+    "game", "keyboard", "gamepad", "display", "touch", "motion", "audio", "cards", "launcher"
 };
 
 static const char *const section_comments[SECTION_COUNT] = {
     "Game startup", "Keyboard bindings", "Gamepad bindings", "Window and rendering",
-    "Speaker output", "Memory cards", "Launcher settings and recent discs"
+    "On-screen touch controls (iOS)", "Native motion controls (iOS)", "Speaker output", "Memory cards",
+    "Launcher settings and recent discs"
 };
 
-typedef enum { NUMBER, FULLSCREEN, DISC, BINDING, FILTER, FIT, RENDERER, PRESENTER, GPU_RENDERER, UPSCALER, UPSCALE_QUALITY, FLICKER, PATH } ValueKind;
+typedef enum { NUMBER, FULLSCREEN, DISC, BINDING, FILTER, FIT, RENDERER, PRESENTER, GPU_RENDERER, UPSCALER, UPSCALE_QUALITY, FLICKER, LAYOUT, ROTARY_CAMERA, MOTION_MODE, MOTION_CAMERA_SOURCE, MOTION_BUTTON, PATH } ValueKind;
 
 typedef struct {
     Section section;
@@ -45,6 +46,7 @@ typedef struct {
 
 #define FIELD(section, name, kind) {section, #name, kind, offsetof(PcUserConfig, name), 0, 0, 0}
 #define INTEGER(section, name, low, high, fallback) {section, #name, NUMBER, offsetof(PcUserConfig, name), low, high, fallback}
+#define NAMED(section, key, member, kind, low, high, fallback) {section, key, kind, offsetof(PcUserConfig, member), low, high, fallback}
 #define RECENT(n) {LAUNCHER, "recent" #n, PATH, offsetof(PcUserConfig, recent[n - 1]), 0, 0, 0}
 
 static const Field fields[] = {
@@ -62,6 +64,58 @@ static const Field fields[] = {
     FIELD(DISPLAY, upscaler, UPSCALER),
     FIELD(DISPLAY, upscale_quality, UPSCALE_QUALITY),
     FIELD(DISPLAY, fix_flicker, FLICKER),
+    NAMED(TOUCH, "enabled", touch_enabled, NUMBER, 0, 1, 1),
+    NAMED(TOUCH, "opacity", touch_opacity, NUMBER, 15, 100, 55),
+    NAMED(TOUCH, "scale", touch_scale, NUMBER, 50, 150, 100),
+    NAMED(TOUCH, "layout", touch_layout, LAYOUT, 0, 0, 0),
+    NAMED(TOUCH, "deadzone", touch_deadzone, NUMBER, 0, 50, 20),
+    NAMED(TOUCH, "lefty", touch_lefty, NUMBER, 0, 1, 0),
+    NAMED(TOUCH, "camera_drag", touch_camera_drag, NUMBER, 0, 1, 0),
+    NAMED(TOUCH, "haptic", touch_haptic, NUMBER, 0, 1, 1),
+    NAMED(TOUCH, "rotary_gain", touch_rotary_gain, NUMBER, 25, 400, 100),
+    NAMED(TOUCH, "rotary_threshold", touch_rotary_threshold, NUMBER, 5, 180, 30),
+    NAMED(TOUCH, "rotary_hysteresis", touch_rotary_hysteresis, NUMBER, 0, 90, 8),
+    NAMED(TOUCH, "rotary_deadzone", touch_rotary_deadzone, NUMBER, 0, 45, 1),
+    NAMED(TOUCH, "rotary_activation", touch_rotary_activation, NUMBER, 0, 100, 35),
+    NAMED(TOUCH, "rotary_invert", touch_rotary_invert, NUMBER, 0, 1, 0),
+    NAMED(TOUCH, "rotary_camera", touch_rotary_camera, ROTARY_CAMERA, 0, 0, 0),
+    NAMED(TOUCH, "rotary_pulse_period", touch_rotary_pulse_period, NUMBER, 2, 120, 8),
+    NAMED(TOUCH, "rotary_pulse_duty", touch_rotary_pulse_duty, NUMBER, 5, 100, 50),
+    NAMED(MOTION, "enabled", motion_enabled, NUMBER, 0, 1, 0),
+    NAMED(MOTION, "mode", motion_mode, MOTION_MODE, 0, 0, 0),
+    NAMED(MOTION, "camera_source", motion_camera_source, MOTION_CAMERA_SOURCE, 0, 0, 0),
+    NAMED(MOTION, "tilt_sensitivity", motion_tilt_sensitivity, NUMBER, 25, 400, 100),
+    NAMED(MOTION, "tilt_full_scale", motion_tilt_full_scale, NUMBER, 10, 80, 30),
+    NAMED(MOTION, "tilt_deadzone", motion_tilt_deadzone, NUMBER, 0, 45, 8),
+    NAMED(MOTION, "tilt_hysteresis", motion_tilt_hysteresis, NUMBER, 0, 30, 3),
+    NAMED(MOTION, "invert_x", motion_invert_x, NUMBER, 0, 1, 0),
+    NAMED(MOTION, "invert_y", motion_invert_y, NUMBER, 0, 1, 0),
+    NAMED(MOTION, "smoothing_ms", motion_smoothing_ms, NUMBER, 0, 500, 60),
+    NAMED(MOTION, "rotation_full_scale", motion_rotation_full_scale, NUMBER, 20, 720, 120),
+    NAMED(MOTION, "camera_sensitivity", motion_camera_sensitivity, NUMBER, 25, 400, 100),
+    NAMED(MOTION, "camera_threshold", motion_camera_threshold, NUMBER, 5, 100, 35),
+    NAMED(MOTION, "camera_hysteresis", motion_camera_hysteresis, NUMBER, 0, 50, 10),
+    NAMED(MOTION, "camera_pulse", motion_camera_pulse, NUMBER, 0, 1, 0),
+    NAMED(MOTION, "camera_pulse_period", motion_camera_pulse_period, NUMBER, 2, 120, 8),
+    NAMED(MOTION, "camera_pulse_duty", motion_camera_pulse_duty, NUMBER, 5, 100, 50),
+    NAMED(MOTION, "recenter_on_start", motion_recenter_on_start, NUMBER, 0, 1, 1),
+    NAMED(MOTION, "debug", motion_debug, NUMBER, 0, 1, 0),
+    NAMED(MOTION, "debug_interval", motion_debug_interval, NUMBER, 1, 600, 30),
+    NAMED(MOTION, "gesture_hold_ms", motion_gesture_hold_ms, NUMBER, 20, 500, 90),
+    NAMED(MOTION, "lift_button", motion_lift_button, MOTION_BUTTON, 0, 0, 1),
+    NAMED(MOTION, "lift_threshold", motion_lift_threshold, NUMBER, 10, 150, 35),
+    NAMED(MOTION, "lift_confirm_frames", motion_lift_confirm_frames, NUMBER, 1, 10, 2),
+    NAMED(MOTION, "lift_cooldown_ms", motion_lift_cooldown_ms, NUMBER, 50, 2000, 350),
+    NAMED(MOTION, "shake_button", motion_shake_button, MOTION_BUTTON, 0, 0, 0),
+    NAMED(MOTION, "shake_threshold", motion_shake_threshold, NUMBER, 10, 150, 60),
+    NAMED(MOTION, "shake_window_ms", motion_shake_window_ms, NUMBER, 30, 1000, 180),
+    NAMED(MOTION, "shake_cooldown_ms", motion_shake_cooldown_ms, NUMBER, 50, 2000, 400),
+    NAMED(MOTION, "twist_button", motion_twist_button, MOTION_BUTTON, 0, 0, 0),
+    NAMED(MOTION, "twist_threshold", motion_twist_threshold, NUMBER, 15, 360, 90),
+    NAMED(MOTION, "twist_cooldown_ms", motion_twist_cooldown_ms, NUMBER, 50, 2000, 400),
+    NAMED(MOTION, "flick_button", motion_flick_button, MOTION_BUTTON, 0, 0, 0),
+    NAMED(MOTION, "flick_threshold", motion_flick_threshold, NUMBER, 30, 720, 180),
+    NAMED(MOTION, "flick_cooldown_ms", motion_flick_cooldown_ms, NUMBER, 50, 2000, 300),
     INTEGER(AUDIO, volume, 0, 100, 100),
     INTEGER(AUDIO, mute, 0, 1, 0),
     FIELD(CARDS, card1, PATH),
@@ -83,6 +137,14 @@ static const char *const gpu_renderers[] = {"soft", "metal", "auto"};
 static const char *const upscalers[] = {"off", "fsr1", "metalfx-spatial", "metalfx-temporal"};
 static const char *const upscale_qualities[] = {"native", "quality", "balanced", "performance", "ultra-performance"};
 static const char *const flicker_modes[] = {"off", "on", "f1", "f2"};
+static const char *const touch_layouts[] = {"dpad", "analog", "rotary"};
+static const char *const touch_camera_modes[] = {"off", "hold", "pulse"};
+static const char *const motion_modes[] = {"off", "camera", "move", "both"};
+static const char *const motion_camera_sources[] = {"roll", "twist", "pitch_rate"};
+static const char *const motion_buttons[] = {
+    "none", "select", "l3", "r3", "start", "up", "right", "down", "left",
+    "l2", "r2", "l1", "r1", "triangle", "circle", "cross", "square"
+};
 
 const char *pc_user_button_name(int index) {
     return index >= 0 && index < PC_USER_BUTTONS ? buttons[index] : "";
@@ -99,6 +161,58 @@ void pc_user_config_init(PcUserConfig *config) {
     strcpy(config->upscaler, "off");
     strcpy(config->upscale_quality, "quality");
     strcpy(config->fix_flicker, "off");
+    config->touch_enabled = 1;
+    config->touch_opacity = 55;
+    config->touch_scale = 100;
+    strcpy(config->touch_layout, "dpad");
+    config->touch_deadzone = 20;
+    config->touch_lefty = 0;
+    config->touch_camera_drag = 0;
+    config->touch_haptic = 1;
+    config->touch_rotary_gain = 100;
+    config->touch_rotary_threshold = 30;
+    config->touch_rotary_hysteresis = 8;
+    config->touch_rotary_deadzone = 1;
+    config->touch_rotary_activation = 35;
+    config->touch_rotary_invert = 0;
+    strcpy(config->touch_rotary_camera, "hold");
+    config->touch_rotary_pulse_period = 8;
+    config->touch_rotary_pulse_duty = 50;
+    config->motion_enabled = 0;
+    strcpy(config->motion_mode, "off");
+    strcpy(config->motion_camera_source, "roll");
+    config->motion_tilt_sensitivity = 100;
+    config->motion_tilt_full_scale = 30;
+    config->motion_tilt_deadzone = 8;
+    config->motion_tilt_hysteresis = 3;
+    config->motion_invert_x = 0;
+    config->motion_invert_y = 0;
+    config->motion_smoothing_ms = 60;
+    config->motion_rotation_full_scale = 120;
+    config->motion_camera_sensitivity = 100;
+    config->motion_camera_threshold = 35;
+    config->motion_camera_hysteresis = 10;
+    config->motion_camera_pulse = 0;
+    config->motion_camera_pulse_period = 8;
+    config->motion_camera_pulse_duty = 50;
+    config->motion_recenter_on_start = 1;
+    config->motion_debug = 0;
+    config->motion_debug_interval = 30;
+    config->motion_gesture_hold_ms = 90;
+    strcpy(config->motion_lift_button, "cross");
+    config->motion_lift_threshold = 35;
+    config->motion_lift_confirm_frames = 2;
+    config->motion_lift_cooldown_ms = 350;
+    strcpy(config->motion_shake_button, "none");
+    config->motion_shake_threshold = 60;
+    config->motion_shake_window_ms = 180;
+    config->motion_shake_cooldown_ms = 400;
+    strcpy(config->motion_twist_button, "none");
+    config->motion_twist_threshold = 90;
+    config->motion_twist_cooldown_ms = 400;
+    strcpy(config->motion_flick_button, "none");
+    config->motion_flick_threshold = 180;
+    config->motion_flick_cooldown_ms = 300;
 }
 
 static Field field_at(int index) {
@@ -229,6 +343,29 @@ static int apply_value(PcUserConfig *config, Field field, const char *path, cons
             i = choice(value, flicker_modes, sizeof(flicker_modes) / sizeof(*flicker_modes));
             strcpy(out, i < 0 ? "off" : value);
             return i >= 0;
+        case LAYOUT:
+            i = choice(value, touch_layouts, sizeof(touch_layouts) / sizeof(*touch_layouts));
+            strcpy(out, i < 0 ? "dpad" : value);
+            return i >= 0;
+        case ROTARY_CAMERA:
+            i = choice(value, touch_camera_modes, sizeof(touch_camera_modes) / sizeof(*touch_camera_modes));
+            strcpy(out, i < 0 ? "hold" : value);
+            return i >= 0;
+        case MOTION_MODE:
+            i = choice(value, motion_modes, sizeof(motion_modes) / sizeof(*motion_modes));
+            strcpy(out, i < 0 ? "off" : value);
+            return i >= 0;
+        case MOTION_CAMERA_SOURCE:
+            i = choice(value, motion_camera_sources, sizeof(motion_camera_sources) / sizeof(*motion_camera_sources));
+            strcpy(out, i < 0 ? "roll" : value);
+            return i >= 0;
+        case MOTION_BUTTON: {
+            const char *fallback = field.fallback ? "cross" : "none";
+
+            i = choice(value, motion_buttons, sizeof(motion_buttons) / sizeof(*motion_buttons));
+            strcpy(out, i < 0 ? fallback : value);
+            return i >= 0;
+        }
         case DISC:
             return parse_path(path, value, out, quoted_disc, quoted_disc && *value == '"');
         case PATH:
@@ -365,6 +502,20 @@ static const char config_template[] =
     "scale=2\nfullscreen=false\n# audio_latency=67\n\n"
     "[keyboard]\n# cross=Z\n\n[gamepad]\n# cross=south\n\n"
     "[display]\n# monitor=0\n# filter=nearest\n# fit=4:3\n# renderer=auto\n# presenter=auto\n# gpu_renderer=soft\n# gpu_scale=0\n# upscaler=off\n# upscale_quality=quality\n# fix_flicker=off\n\n"
+    "[touch]\n# enabled=1\n# opacity=55\n# scale=100\n# layout=dpad\n# deadzone=20\n# lefty=0\n# camera_drag=0\n# haptic=1\n"
+    "# rotary_gain=100\n# rotary_threshold=30\n# rotary_hysteresis=8\n# rotary_deadzone=1\n"
+    "# rotary_activation=35\n# rotary_invert=0\n# rotary_camera=hold\n"
+    "# rotary_pulse_period=8\n# rotary_pulse_duty=50\n\n"
+    "[motion]\n# enabled=0\n# mode=off\n# camera_source=roll\n"
+    "# tilt_sensitivity=100\n# tilt_full_scale=30\n# tilt_deadzone=8\n# tilt_hysteresis=3\n"
+    "# invert_x=0\n# invert_y=0\n# smoothing_ms=60\n# rotation_full_scale=120\n"
+    "# camera_sensitivity=100\n# camera_threshold=35\n# camera_hysteresis=10\n"
+    "# camera_pulse=0\n# camera_pulse_period=8\n# camera_pulse_duty=50\n"
+    "# recenter_on_start=1\n# debug=0\n# debug_interval=30\n# gesture_hold_ms=90\n"
+    "# lift_button=cross\n# lift_threshold=35\n# lift_confirm_frames=2\n# lift_cooldown_ms=350\n"
+    "# shake_button=none\n# shake_threshold=60\n# shake_window_ms=180\n# shake_cooldown_ms=400\n"
+    "# twist_button=none\n# twist_threshold=90\n# twist_cooldown_ms=400\n"
+    "# flick_button=none\n# flick_threshold=180\n# flick_cooldown_ms=300\n\n"
     "[audio]\n# volume=100\n# mute=0\n\n"
     "[cards]\n# card1=\n# card2=0\n# card2_path=\n\n"
     "[launcher]\n# skip=0\n# recent1=\n# recent2=\n# recent3=\n# recent4=\n"
@@ -490,6 +641,13 @@ static int value_text(const PcUserConfig *config, Field field, char out[INI_LINE
         case FLICKER:
             capacity = PC_USER_FLICKER_MAX;
             break;
+        case LAYOUT:
+        case ROTARY_CAMERA:
+        case MOTION_MODE:
+        case MOTION_CAMERA_SOURCE:
+        case MOTION_BUTTON:
+            capacity = PC_USER_TOUCH_LAYOUT_MAX;
+            break;
         case BINDING:
             capacity = PC_USER_BINDING_MAX;
             break;
@@ -504,9 +662,65 @@ static int value_text(const PcUserConfig *config, Field field, char out[INI_LINE
     if (field.kind == UPSCALER && choice(value, upscalers, sizeof(upscalers) / sizeof(*upscalers)) < 0) return -1;
     if (field.kind == UPSCALE_QUALITY && choice(value, upscale_qualities, sizeof(upscale_qualities) / sizeof(*upscale_qualities)) < 0) return -1;
     if (field.kind == FLICKER && choice(value, flicker_modes, sizeof(flicker_modes) / sizeof(*flicker_modes)) < 0) return -1;
+    if (field.kind == LAYOUT && choice(value, touch_layouts, sizeof(touch_layouts) / sizeof(*touch_layouts)) < 0) return -1;
+    if (field.kind == ROTARY_CAMERA && choice(value, touch_camera_modes, sizeof(touch_camera_modes) / sizeof(*touch_camera_modes)) < 0) return -1;
+    if (field.kind == MOTION_MODE && choice(value, motion_modes, sizeof(motion_modes) / sizeof(*motion_modes)) < 0) return -1;
+    if (field.kind == MOTION_CAMERA_SOURCE && choice(value, motion_camera_sources, sizeof(motion_camera_sources) / sizeof(*motion_camera_sources)) < 0) return -1;
+    if (field.kind == MOTION_BUTTON && choice(value, motion_buttons, sizeof(motion_buttons) / sizeof(*motion_buttons)) < 0) return -1;
     if (field.kind == BINDING && path_needs_quotes(value)) return -1;
     strcpy(out, field.kind == BINDING && !*value ? "default" : value);
     return 0;
+}
+
+static int find_option(const char *section_name, const char *key) {
+    int section, i;
+
+    if (section_name == NULL || key == NULL) return -1;
+    section = choice(section_name, sections, SECTION_COUNT);
+    if (section < 0) return -1;
+    for (i = 0; i < FIELD_COUNT; i++) {
+        Field field = field_at(i);
+        if (field.section == (Section)section && strcmp(field.name, key) == 0) return i;
+    }
+    return -1;
+}
+
+int pc_user_config_get_option(const PcUserConfig *config, const char *section, const char *key, char *out, size_t size) {
+    int index = find_option(section, key);
+    char text[INI_LINE_MAX];
+    int n;
+
+    if (config == NULL || index < 0 || out == NULL || size == 0) return -1;
+    if (value_text(config, field_at(index), text) != 0) return -1;
+    n = snprintf(out, size, "%s", text);
+    return n < 0 || (size_t)n >= size ? -1 : 0;
+}
+
+int pc_user_config_set_option(PcUserConfig *config, const char *section, const char *key, const char *value) {
+    int index = find_option(section, key);
+    PcUserConfig next;
+    Field field;
+
+    if (config == NULL || value == NULL || index < 0) return -1;
+    field = field_at(index);
+    /* DISC/PATH need a config directory to resolve relative paths; the settings registry does not expose them. */
+    if (field.kind == DISC || field.kind == PATH) return -1;
+    next = *config;
+    if (!apply_value(&next, field, "", value, 0)) return -1;
+    if (value_text(&next, field, (char[INI_LINE_MAX]){0}) != 0) return -1;
+    *config = next;
+    return 0;
+}
+
+int pc_user_config_reset_option(PcUserConfig *config, const char *section, const char *key) {
+    PcUserConfig defaults;
+    char text[INI_LINE_MAX];
+    int index = find_option(section, key);
+
+    if (config == NULL || index < 0) return -1;
+    pc_user_config_init(&defaults);
+    if (value_text(&defaults, field_at(index), text) != 0) return -1;
+    return pc_user_config_set_option(config, section, key, text);
 }
 
 typedef struct {

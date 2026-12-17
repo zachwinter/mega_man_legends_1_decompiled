@@ -22,6 +22,7 @@ typedef struct {
     int requested_scale;
     int scale;                  /* effective N after clamping */
     int policy_max_scale;       /* conservative device policy cap for gpu_scale, 1..8 */
+    int default_scale;          /* conservative default gpu_scale when unset (4 desktop, 2 iPhone, 3 iPad) */
     char device_name[128];
     char clamp_reason[64];      /* why scale < requested, or empty */
     char policy_reason[64];     /* why the device policy is below 8, or empty */
@@ -61,10 +62,12 @@ void *pc_metal_gpu_color_texture(PcMetalGpu *g);
 void *pc_metal_gpu_raw_texture(PcMetalGpu *g);
 /* P6 temporal inputs (MetalFX Temporal): the R2 depth texture (Depth32Float, N x N VRAM) and the auxiliary
  * temporal texture (RGBA16Float, N x N VRAM: R reactive mask, G/B object-motion PS1-pixel delta, A has_motion).
- * The auxiliary texture is allocated only when temporal inputs are enabled (option-off keeps today's allocations). */
+ * The auxiliary texture is allocated only when temporal inputs are enabled (option-off keeps today's allocations).
+ * On allocation failure set_temporal_inputs retries at a lower scale (down to 1x) and returns -1 if it still
+ * cannot allocate; the caller then disables temporal upscaling. Returns 0 on success. */
 void *pc_metal_gpu_depth_texture(PcMetalGpu *g);
 void *pc_metal_gpu_aux_texture(PcMetalGpu *g);
-void pc_metal_gpu_set_temporal_inputs(PcMetalGpu *g, int enabled);
+int pc_metal_gpu_set_temporal_inputs(PcMetalGpu *g, int enabled);
 int pc_metal_gpu_get_temporal_inputs(const PcMetalGpu *g);
 /* Increments each time a flush submitted queued commands (one new game-pass picture), so the presenter can avoid
  * advancing a temporal scaler twice for the 60 Hz presentation of one 30 Hz game pass. */

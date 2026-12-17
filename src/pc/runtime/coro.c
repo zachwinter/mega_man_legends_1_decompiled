@@ -1,8 +1,9 @@
 /* Coroutines (src/pc/runtime/coro.h; docs/pc-port.md, "Kernel and events"). The file has three parts: the bookkeeping (the records, the
- * stacks, the atexit walk), the sanitizer annotations, and the one ucontext backend section, which is the only place that knows the
- * mechanism: a fiber backend for Windows replaces that section (pc_be_prepare, pc_be_swap, the main context) and nothing above it.
- * Windows (MinGW-w64, docs/pc-windows.md) has its own backend section and stack mapping (pc_be_map/pc_be_unmap): a hand-written switch
- * on the same guarded stack, not Windows fibers, which own their stacks (no guard page or stack bounds of ours to check). */
+ * stacks, the atexit walk), the sanitizer annotations, and the one backend section, which is the only place that knows the
+ * mechanism (pc_be_prepare, pc_be_swap, the main context): ucontext on desktop POSIX, a hand-written arm64 switch on iOS (where
+ * ucontext/makecontext/swapcontext does not reliably enter a coroutine on arm64e devices), and a hand-written x86-64 Windows
+ * switch (MinGW-w64, docs/pc-windows.md). Each backend runs on the same guarded stack; none depends on OS fibers, which own
+ * their stacks (no guard page or stack bounds of ours to check). PC_IOS is set by tools/pc/configure_pc.py for both iOS slices. */
 #if defined(__APPLE__)
 /* Darwin hides <ucontext.h> behind _XOPEN_SOURCE; keep the BSD/Darwin mmap names (MAP_ANON, MAP_ANONYMOUS) as well. */
 #ifndef _XOPEN_SOURCE
@@ -12,9 +13,16 @@
 #define _DARWIN_C_SOURCE 1
 #endif
 #endif
+#if defined(PC_IOS) && (defined(__arm64__) || defined(__aarch64__))
+#define PC_CORO_ARM64_IOS 1
+#endif
+
 #include "coro.h"
 
 #include "runtime.h"
+#ifdef PC_CORO_ARM64_IOS
+#include "pc_log.h"
+#endif
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -23,7 +31,9 @@
 #include "../win/stack_map_win.h"
 #else
 #include <sys/mman.h>
+#ifndef PC_CORO_ARM64_IOS
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 #ifndef MAP_ANONYMOUS
 #define MAP_ANONYMOUS MAP_ANON
@@ -58,6 +68,8 @@ struct PcCoro {
 #ifdef _WIN32
     void *sp;                  /* backend: the saved stack pointer of a suspended coroutine (its frame: pc_win_swap) */
     uint64_t teb_base, teb_limit, teb_dealloc;   /* backend: its TEB stack bounds (gs:0x08, gs:0x10, gs:0x1478) while suspended */
+#elif defined(PC_CORO_ARM64_IOS)
+    void *sp;                  /* backend: the saved stack pointer of a suspended coroutine (its frame: pc_arm_swap) */
 #else
     ucontext_t uc;             /* backend */
 #endif
@@ -275,6 +287,112 @@ static void pc_be_unmap(u8 *map, size_t size) {
     (void)size;
     pc_win_stack_unmap(map);
 }
+#elif defined(PC_CORO_ARM64_IOS)
+/* ---- arm64 iOS backend: a hand-written switch (AArch64 AAPCS64) ---- */
+/* iOS 27 on arm64e devices was observed to return from swapcontext/makecontext without entering the new coroutine (and the
+ * simulator, non-arm64e, worked). This saves and restores the AAPCS64 callee-saved state directly on the coroutine's guarded
+ * stack: x19-x28, x29/x30, d8-d15, FPCR/FPSR and SP. The return address x30 is the raw `bl` link address (not signed by this
+ * assembly), so plain `ret` resumes the call after pc_arm_swap correctly on both arm64 and arm64e: every C function still
+ * signs/authenticates its own return frame on its own stack. */
+
+static void pc_be_trampoline(void) __attribute__((used));   /* called from pc_arm_start only */
+
+/* pc_arm_swap(void **save_sp, void *new_sp): saves the current context in a PcArmFrame below the stack pointer, stores that
+ * frame's address in *save_sp, loads new_sp and restores the same frame from there. pc_arm_start is the return address of a
+ * new coroutine's first frame: the frame restores SP to the 16-byte-aligned stack top before returning there, and pc_arm_start
+ * calls the trampoline, which never returns. */
+void pc_arm_swap(void **save_sp, void *new_sp);
+void pc_arm_start(void);
+
+/* pc_arm_swap's saved frame, lowest address first: a host frame (not a PS1 record), its offsets fixed by the asm below */
+typedef struct PcArmFrame {
+    uint64_t x19, x20, x21, x22, x23, x24, x25, x26, x27, x28;   /* 0x00 */
+    uint64_t x29, x30;                                           /* 0x50 */
+    uint64_t d8, d9, d10, d11, d12, d13, d14, d15;               /* 0x60 */
+    uint64_t fpcr, fpsr;                                         /* 0xA0 */
+} PcArmFrame;
+_Static_assert(offsetof(PcArmFrame, x19) == 0x00, "PcArmFrame: x19 at 0x00(sp) in pc_arm_swap");
+_Static_assert(offsetof(PcArmFrame, x29) == 0x50, "PcArmFrame: x29/x30 at 0x50(sp) in pc_arm_swap");
+_Static_assert(offsetof(PcArmFrame, d8) == 0x60, "PcArmFrame: d8/d9 at 0x60(sp) in pc_arm_swap");
+_Static_assert(offsetof(PcArmFrame, fpcr) == 0xA0, "PcArmFrame: fpcr/fpsr at 0xA0(sp) in pc_arm_swap");
+_Static_assert(sizeof(PcArmFrame) == 0xB0, "PcArmFrame: 0xA0 + fpcr/fpsr (176 bytes)");
+__asm__(".text\n"
+        ".p2align 2\n"
+        ".globl _pc_arm_swap\n"
+        "_pc_arm_swap:\n"
+        "  sub sp, sp, #176\n"
+        "  stp x19, x20, [sp, #0]\n  stp x21, x22, [sp, #16]\n"
+        "  stp x23, x24, [sp, #32]\n  stp x25, x26, [sp, #48]\n"
+        "  stp x27, x28, [sp, #64]\n  stp x29, x30, [sp, #80]\n"
+        "  stp d8, d9, [sp, #96]\n   stp d10, d11, [sp, #112]\n"
+        "  stp d12, d13, [sp, #128]\n stp d14, d15, [sp, #144]\n"
+        "  mrs x9, fpcr\n  mrs x10, fpsr\n  stp x9, x10, [sp, #160]\n"
+        "  mov x9, sp\n  str x9, [x0]\n"
+        "  mov sp, x1\n"
+        "  ldp x19, x20, [sp, #0]\n  ldp x21, x22, [sp, #16]\n"
+        "  ldp x23, x24, [sp, #32]\n  ldp x25, x26, [sp, #48]\n"
+        "  ldp x27, x28, [sp, #64]\n  ldp x29, x30, [sp, #80]\n"
+        "  ldp d8, d9, [sp, #96]\n   ldp d10, d11, [sp, #112]\n"
+        "  ldp d12, d13, [sp, #128]\n ldp d14, d15, [sp, #144]\n"
+        "  ldp x9, x10, [sp, #160]\n  msr fpcr, x9\n  msr fpsr, x10\n"
+        "  add sp, sp, #176\n"
+        "  ret\n"
+        ".p2align 2\n"
+        ".globl _pc_arm_start\n"
+        "_pc_arm_start:\n"
+        "  bl _pc_be_trampoline\n"
+        "  brk #0\n");
+
+static void pc_be_trampoline(void) {
+    PcCoro *self = current;
+
+    PC_LOG_INFO("coro", "trampoline: entered coro=%p entry=%p sp~%p", (void *)self, (void *)self->entry,
+                (void *)&self);
+    san_finish(NULL);
+    reap();
+    self->entry();
+    ps1_fatal("coroutine: the entry function returned (a kernel thread never returns)");
+}
+
+/* the first frame of `c`: pc_arm_start as the return address, zeroed callee-saved registers, the running thread's FPCR/FPSR */
+static void pc_be_prepare(PcCoro *c) {
+    u8 *top = c->stack + c->stack_size;
+    PcArmFrame *frame = (PcArmFrame *)(top - sizeof(PcArmFrame));
+    uint64_t fpcr, fpsr;
+
+    __asm__ volatile("mrs %0, fpcr\n\tmrs %1, fpsr" : "=r"(fpcr), "=r"(fpsr));
+    memset(frame, 0, sizeof(*frame));
+    frame->x30 = (uint64_t)(uintptr_t)pc_arm_start;
+    frame->fpcr = fpcr;
+    frame->fpsr = fpsr;
+    c->sp = frame;
+}
+
+static void pc_be_swap(PcCoro *from, PcCoro *to) {
+    pc_arm_swap(&from->sp, to->sp);
+}
+
+static size_t pc_be_page(void) {
+    return (size_t)sysconf(_SC_PAGESIZE);
+}
+
+/* `size` bytes mapped read-write, the first page made inaccessible (the guard); NULL on failure */
+static u8 *pc_be_map(size_t size, size_t page) {
+    u8 *map = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+
+    if (map == MAP_FAILED) {
+        return NULL;
+    }
+    if (mprotect(map, page, PROT_NONE) != 0) {
+        munmap(map, size);
+        ps1_fatal("pc_coro_new: cannot protect the guard page");
+    }
+    return map;
+}
+
+static void pc_be_unmap(u8 *map, size_t size) {
+    munmap(map, size);
+}
 #else
 /* ---- ucontext backend ---- */
 /* Darwin deprecates the ucontext calls; they are still the backend here (docs/pc-port.md, "Kernel and events"). Suppress the warning
@@ -447,6 +565,9 @@ void pc_coro_switch(PcCoro *from, PcCoro *to) {
         reap_pending = from;    /* never resumed: the next coroutine to run frees it */
     }
     pc_be_swap(from, to);
+    if (current != from) {
+        ps1_fatal("pc_coro_switch: the backend returned without entering the target coroutine");
+    }
     san_finish(from->fake);     /* resumed: `current` is `from` again (whoever switched back set it) */
     switching_from = NULL;
     reap();

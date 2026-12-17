@@ -14,6 +14,13 @@ game itself. These rules apply to every commit, human- or AI-written.
   for naming only (cite them in `docs/naming.md`); never paste them.
 - Code, configs or scripts from `ChrisNonyminus/mml1`: it has no license. It may be used as a reference for
   facts (addresses, formats) only.
+- Signing identities, certificates, private keys, provisioning profiles and packaged device builds (`.p12`,
+  `.cer`, `.p8`, `.mobileprovision`, `.provisionprofile`, `.ipa`, `.xcarchive`): the device workflow reads the
+  user's own profile/identity from the Mac and writes signed artifacts under ignored `build/`; none are committed
+  (`.gitignore` and `tools/check_hygiene.py` refuse those extensions and paths inside `.xcarchive` bundles).
+- iOS app icon/launch assets: generated at bundle build time from the project's own `pc_desktop_icon_pixels`
+  (`src/pc/sdl/app_identity.c`); no game art or third-party art is embedded or committed (original project work
+  under the MIT license).
 - `lab313ru/psx_psyq_signatures` (used by `tools/psyq_sigs.py`/`tools/psyq_detect.py`, docs/PLAN.md 1.4
   item 2): it has no license either (no `LICENSE`/`COPYING` file, no license text in its README, GitHub
   reports `license: null`). Same rule as `ChrisNonyminus/mml1`: kept only as a pinned download in `bin/`

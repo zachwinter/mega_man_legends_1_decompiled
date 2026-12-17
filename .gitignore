@@ -67,3 +67,13 @@ HANDOFF-*.md
 
 # OS metadata files
 .DS_Store
+
+# Signing identities/profiles and packaged device builds (never committed; keep under build/ or outside the repo)
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.pfx
+*.cer
+*.p8
+*.ipa
+*.xcarchive

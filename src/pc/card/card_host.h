@@ -50,7 +50,8 @@
 
 #define PC_CARDHOST_SLOTS 2u
 
-/* `${XDG_DATA_HOME:-$HOME/.local/share}/mml-port/cards/card1.mcd` (an XDG_DATA_HOME that is not absolute is ignored, as the XDG rules say) */
+/* `${XDG_DATA_HOME:-$HOME/.local/share}/mml-port/cards/card1.mcd` (an XDG_DATA_HOME that is not absolute is ignored, as the XDG rules say).
+ * On iOS (issue #26): `$HOME/Documents/Mega Man Legends PC/card1.mcd`, inside the app container's file-sharing Documents folder. */
 int pc_cardhost_default_path(char *out, size_t size, char *err, size_t err_size);
 
 /* The card of `slot` (0 or 1), looked at only: `path` is the file (NULL only with `scratch`: a blank card in memory); `scratch` as above. Opening

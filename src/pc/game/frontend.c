@@ -3,6 +3,8 @@
 
 #include "cd_drive.h"
 #include "clock.h"
+#include "app_lifecycle.h"
+#include "card_host.h"
 #include "display.h"
 #include "framedump.h"
 #include "gpucap.h"
@@ -12,12 +14,16 @@
 #include "gte_state.h"
 #include "hooks.h"
 #include "loading.h"
+#include "pc_log.h"
 #include "runtime.h"
 #include "video.h"
 
 #ifdef __APPLE__
 #include "../gpu/metal/metal_gpu.h"
 #include "../gpu/metal/metal_presenter.h"
+#endif
+#ifdef PC_IOS
+#include "ios_runtime.h"
 #endif
 
 #include <stdio.h>
@@ -43,12 +49,14 @@ struct PcFrontend {
     u32 perf_rows;
     PcAudioOut *audio;
     uint64_t last_present, last_cpu;
+    int lifecycle_paused;
 };
 
 static PcFrontend *active;
 
 /* the game's words a moment's dump line carries: main's data, placed in ps1ram by syms.ld */
 extern s8 Game_stage;
+extern u8 D_800C1B10[];
 extern u32 D_80098934[];                /* the current display buffer (a GameDB address) */
 
 static void set_err(char *err, size_t n, const char *what) {
@@ -336,11 +344,19 @@ static void start_loading_text(void) {
         memcpy(file + i * 0x800, raw + PC_CD_OFF_DATA, 0x800);
     }
     if (i < PC_LOADING_FONT_SECTORS || pc_loading_start(file, sizeof(file)) != 0) {
+        PC_LOG_WARN("loader", "no Loading text: %s", err);
         fprintf(stderr, "pc_game: no Loading text: %s\n", err);
+    } else {
+        PC_LOG_INFO("loader", "loading text ready: font_sectors=%d lba=%u", PC_LOADING_FONT_SECTORS,
+                    (unsigned)PC_LOADING_FONT_LBA);
     }
 }
 
 static void shutdown_video(void) {
+#ifdef PC_IOS
+    pc_lifecycle_clear_wait_callback();
+    pc_ios_audio_session_set_handler(NULL, NULL);
+#endif
     if (active != NULL && active->perf != NULL) {
         int failed = fclose(active->perf) != 0;
         active->perf = NULL;
@@ -371,6 +387,141 @@ void pc_frontend_audio(PcFrontend *f, PcAudioOut *audio) {
         f->audio = audio;
     }
 }
+
+/* iOS lifecycle (issue #26): pause/resume the presenter and audio stream, flush memory cards and changed config,
+ * free rebuildable caches on memory warnings. Desktop platforms never receive these events. */
+#ifdef PC_IOS
+static void lifecycle_flush(PcFrontend *f) {
+    char err[256];
+
+    pc_cardhost_flush();
+    if (f != NULL && f->o.config_path != NULL && f->o.config_path[0] != 0 && f->o.player_config != NULL &&
+        pc_user_config_save(f->o.config_path, f->o.player_config, err, sizeof(err)) != 0) {
+        fprintf(stderr, "pc_game: lifecycle: cannot save config %s: %s\n", f->o.config_path, err);
+    }
+}
+
+static void lifecycle_pause_outputs(PcFrontend *f) {
+    if (f == NULL || f->lifecycle_paused) {
+        return;
+    }
+    f->lifecycle_paused = 1;
+    if (f->video != NULL) {
+        pc_video_lifecycle_pause(f->video);
+    }
+    pc_audio_set_suspended(f->audio, 1);
+    pc_ios_audio_session_set_active(0);
+}
+
+static void lifecycle_resume_outputs(PcFrontend *f) {
+    if (f == NULL || !f->lifecycle_paused) {
+        return;
+    }
+    f->lifecycle_paused = 0;
+    pc_ios_audio_session_set_active(1);
+    if (f->video != NULL) {
+        pc_video_lifecycle_resume(f->video);
+    }
+    pc_audio_set_suspended(f->audio, 0);
+}
+
+static void lifecycle_low_memory(PcFrontend *f) {
+    if (f != NULL && f->video != NULL) {
+        pc_video_lifecycle_low_memory(f->video);
+    }
+}
+
+static const char *lifecycle_event_name(PcAppEvent event) {
+    switch (event) {
+    case PC_APP_EVENT_WILL_RESIGN_ACTIVE: return "will_resign_active";
+    case PC_APP_EVENT_DID_ENTER_BACKGROUND: return "did_enter_background";
+    case PC_APP_EVENT_WILL_ENTER_FOREGROUND: return "will_enter_foreground";
+    case PC_APP_EVENT_DID_BECOME_ACTIVE: return "did_become_active";
+    case PC_APP_EVENT_LOW_MEMORY: return "low_memory";
+    case PC_APP_EVENT_AUDIO_INTERRUPT_BEGAN: return "audio_interrupt_began";
+    case PC_APP_EVENT_AUDIO_INTERRUPT_ENDED: return "audio_interrupt_ended";
+    case PC_APP_EVENT_AUDIO_ROUTE_CHANGED: return "audio_route_changed";
+    case PC_APP_EVENT_AUDIO_MEDIA_RESET: return "audio_media_reset";
+    case PC_APP_EVENT_TERMINATING: return "terminating";
+    default: return "unknown";
+    }
+}
+
+static void lifecycle_apply(PcFrontend *f, PcAppEvent event, int detail, uint32_t actions) {
+    if (actions & PC_LIFECYCLE_ACTION_PAUSE) {
+        lifecycle_pause_outputs(f);
+    }
+    if (actions & PC_LIFECYCLE_ACTION_FLUSH) {
+        lifecycle_flush(f);
+    }
+    if (actions & PC_LIFECYCLE_ACTION_LOW_MEMORY) {
+        lifecycle_low_memory(f);
+    }
+    if ((actions & PC_LIFECYCLE_ACTION_AUDIO_ROUTE_CHANGED) && !pc_lifecycle_paused()) {
+        pc_ios_audio_session_set_active(1);
+    }
+    if ((actions & PC_LIFECYCLE_ACTION_AUDIO_MEDIA_RESET) && !pc_lifecycle_paused()) {
+        pc_ios_audio_session_reconfigure();
+        pc_audio_set_suspended(f != NULL ? f->audio : NULL, 1);
+        pc_audio_set_suspended(f != NULL ? f->audio : NULL, 0);
+    }
+    if (actions & PC_LIFECYCLE_ACTION_RESUME) {
+        lifecycle_resume_outputs(f);
+    }
+    fprintf(stderr, "pc_game: ios lifecycle: %s detail=%d actions=0x%x state=%s paused=%d%s\n",
+            lifecycle_event_name(event), detail, (unsigned)actions, pc_lifecycle_state_name(), pc_lifecycle_paused(),
+            (actions & PC_LIFECYCLE_ACTION_LOW_MEMORY) ? " (low-memory caches freed)" : "");
+}
+
+void pc_frontend_settings_pause(PcFrontend *f, int paused) {
+    uint32_t actions = pc_lifecycle_set_ui_paused(paused);
+
+    if (actions & PC_LIFECYCLE_ACTION_PAUSE) {
+        lifecycle_pause_outputs(f);
+    }
+    if (actions & PC_LIFECYCLE_ACTION_RESUME) {
+        lifecycle_resume_outputs(f);
+    }
+    fprintf(stderr, "pc_game: ios settings: %s ui_paused=%d paused=%d outputs_paused=%d\n",
+            paused ? "panel-open-pause" : "panel-close-resume", pc_lifecycle_ui_paused(), pc_lifecycle_paused(),
+            f != NULL ? f->lifecycle_paused : 0);
+}
+
+static void frontend_lifecycle_event(int app_event, void *user) {
+    PcFrontend *f = user;
+    PcAppEvent event = (PcAppEvent)app_event;
+    uint32_t actions = pc_lifecycle_event(event, 0);
+
+    lifecycle_apply(f, event, 0, actions);
+}
+
+static void frontend_ios_audio_event(PcIosAudioEvent event, int detail, void *user) {
+    PcFrontend *f = user;
+    PcAppEvent app_event;
+    uint32_t actions;
+
+    switch (event) {
+    case PC_IOS_AUDIO_EVENT_INTERRUPTION_BEGAN: app_event = PC_APP_EVENT_AUDIO_INTERRUPT_BEGAN; break;
+    case PC_IOS_AUDIO_EVENT_INTERRUPTION_ENDED: app_event = PC_APP_EVENT_AUDIO_INTERRUPT_ENDED; break;
+    case PC_IOS_AUDIO_EVENT_ROUTE_CHANGED: app_event = PC_APP_EVENT_AUDIO_ROUTE_CHANGED; break;
+    case PC_IOS_AUDIO_EVENT_MEDIA_SERVICES_RESET: app_event = PC_APP_EVENT_AUDIO_MEDIA_RESET; break;
+    default: return;
+    }
+    actions = pc_lifecycle_event(app_event, detail);
+    lifecycle_apply(f, app_event, detail, actions);
+}
+
+static void frontend_lifecycle_wait(void *user) {
+    PcFrontend *f = user;
+
+    if (f != NULL && f->video != NULL) {
+        (void)pc_video_pause_wait(f->video);
+    } else {
+        struct timespec ts = {0, 16 * 1000 * 1000};
+        nanosleep(&ts, NULL);
+    }
+}
+#endif
 
 /* CPU between observers includes game logic, software GPU and sound mixing; SDL's presentation and sleep are separate. */
 static void perf_row(PcFrontend *f, u32 vblank, uint64_t cpu, uint64_t draw_begin) {
@@ -497,6 +648,15 @@ static void on_pass(const PcPassEvent *ev) {
     char err[256];
     int i;
 
+    if (ev->pass == 1u || ev->pass % 60u == 0u) {
+        PcCdStats cs;
+
+        pc_cd_get_stats(&cs);
+        PC_LOG_INFO("heartbeat", "pass=%u cd=%u since=%u stage=%d window=0x%08x main=%u sub=%u vblank=%u cd_sectors=%u cd_data=%u cd_xa=%u",
+                    ev->pass, ev->cd, ev->since, (int)Game_stage, *PS1_P(const u32, PS1_STAGE_WINDOW),
+                    (unsigned)D_800C1B10[0], (unsigned)D_800C1B10[1], pc_clock_vblanks(), cs.sectors_read,
+                    cs.data_sectors, cs.xa_to_sink);
+    }
     if (f->temporal != NULL) {
         PcTemporalCamera cam;
         PcTemporalFrame frame;
@@ -553,6 +713,15 @@ static void on_vblank(u32 vblank) {
     uint64_t cpu = f->perf ? stamp(CLOCK_THREAD_CPUTIME_ID) : 0, draw_begin = 0;
 
     pc_display_area(&area);
+    if (vblank % 300u == 0u) {
+        PcCdStats cs;
+
+        pc_cd_get_stats(&cs);
+        PC_LOG_INFO("heartbeat", "vblank=%u pass=%u stage=%d window=0x%08x main=%u sub=%u area=%ux%u paused=%d cd_sectors=%u cd_data=%u",
+                    vblank, pc_hooks_frames_completed(), (int)Game_stage, *PS1_P(const u32, PS1_STAGE_WINDOW),
+                    (unsigned)D_800C1B10[0], (unsigned)D_800C1B10[1], area.w, area.h, pc_lifecycle_paused(),
+                    cs.sectors_read, cs.data_sectors);
+    }
     for (i = 0; i < f->o.ndumps; i++) {
         if (!f->o.dump_is_moment[i] && !f->done[i] && f->o.dump_vblank[i] == vblank) {
             f->done[i] = 1;
@@ -584,6 +753,9 @@ static void on_vblank(u32 vblank) {
             fflush(stdout);
             /* atexit closes audio before video: SDL_Quit would destroy its live stream here. */
             exit(0);
+        }
+        if (pc_lifecycle_paused()) {
+            return;             /* backgrounded/interrupted: do not draw or present */
         }
         u32 w = area.w, h = area.h;
 
@@ -617,12 +789,31 @@ static void on_vblank(u32 vblank) {
         } else
 #endif
         {
+            static int loading_was_showing;
+            int loading_now = 0;
+
             if (n != 0) {
-                (void)pc_loading_draw(rgb, &w, &h, vblank);
+                loading_now = pc_loading_draw(rgb, &w, &h, vblank);
+                if (loading_was_showing && !loading_now) {
+                    PC_LOG_INFO("loader", "loading text ended: first game picture vblank=%u pass=%u stage=%d window=0x%08x area=%ux%u",
+                                vblank, pc_hooks_frames_completed(), (int)Game_stage, *PS1_P(const u32, PS1_STAGE_WINDOW),
+                                area.w, area.h);
+                }
+                loading_was_showing = loading_now;
             }
             draw_begin = f->perf ? stamp(CLOCK_MONOTONIC) - begin : 0;
             if (n == 0 || pc_video_present(f->video, rgb, w, h, err, sizeof(err)) != 0) {
+                PC_LOG_ERROR("video", "software present failed: %s", n == 0 ? "display area does not fit" : err);
                 ps1_fatal("the window: %s", n == 0 ? "the display area does not fit the picture buffer" : err);
+            }
+        }
+        {
+            static int first_present_logged;
+            if (!first_present_logged) {
+                first_present_logged = 1;
+                PC_LOG_INFO("video", "first present attempted: vblank=%u pass=%u path=%s area=%ux%u",
+                            vblank, pc_hooks_frames_completed(), f->gpu != NULL ? "metal-r1" : "software-presenter",
+                            area.w, area.h);
             }
         }
     }
@@ -703,6 +894,7 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
         char why[256];
         PcGpuRendererKind gpu_kind = PC_GPU_RENDERER_SOFT;
         int gpu_scale = GPU_FRONT_DEFAULT_SCALE;
+        int gpu_scale_explicit = 0;
         u32 flicker_mode = PC_FLICKER_OFF;
         const char *presenter = o->presenter[0] ? o->presenter : NULL;
         const char *cfg_gpu = o->player_config != NULL ? o->player_config->gpu_renderer : NULL;
@@ -710,8 +902,16 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
         const char *cfg_flicker = o->player_config != NULL ? o->player_config->fix_flicker : NULL;
 
         gpu_kind = pc_gpu_renderer_select(cfg_gpu, o->gpu_renderer[0] ? o->gpu_renderer : NULL);
-        if (o->gpu_scale != 0) gpu_scale = o->gpu_scale;
-        else if (o->player_config != NULL && o->player_config->gpu_scale != 0) gpu_scale = o->player_config->gpu_scale;
+        if (o->gpu_scale != 0) {
+            gpu_scale = o->gpu_scale;
+            gpu_scale_explicit = 1;
+        } else if (o->player_config != NULL && o->player_config->gpu_scale != 0) {
+            gpu_scale = o->player_config->gpu_scale;
+            gpu_scale_explicit = 1;
+        }
+#ifndef __APPLE__
+        (void)gpu_scale_explicit;
+#endif
         flicker_mode = pc_flicker_select(cfg_flicker, o->fix_flicker[0] ? o->fix_flicker : NULL);
         if (gpu_kind == PC_GPU_RENDERER_METAL) {
             if (!pc_gpu_renderer_supported(gpu_kind)) {
@@ -738,8 +938,21 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
             return NULL;
         }
         start_loading_text();
+#ifdef PC_IOS
+        pc_ios_install_replace_gesture();
+#endif
 #ifdef __APPLE__
         if (gpu_kind == PC_GPU_RENDERER_METAL) {
+#ifdef PC_IOS
+            if (!gpu_scale_explicit) {
+                PcMetalCaps caps;
+                pc_metal_query_caps(&caps);
+                if (caps.available && caps.default_gpu_scale >= 1 && caps.default_gpu_scale <= GPU_FRONT_SCALE_MAX)
+                    gpu_scale = caps.default_gpu_scale;
+            }
+#else
+            (void)gpu_scale_explicit;
+#endif
             if (!pc_video_uses_metal(f->video)) {
                 fprintf(stderr, "pc_game: gpu_renderer=metal: the Metal presenter is not active; using the software GPU\n");
             } else {
@@ -752,8 +965,10 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
                     PcMetalGpuInfo info;
                     pc_metal_gpu_info(mgpu, &info);
                     f->gpu = mgpu;
-                    fprintf(stderr, "pc_game: gpu_renderer=metal scale=%d requested=%d%s%s policy_max=%d%s%s device=%s\n",
-                            info.scale, info.requested_scale, info.clamp_reason[0] ? " cap=" : "", info.clamp_reason,
+                    fprintf(stderr,
+                            "pc_game: gpu_renderer=metal scale=%d requested=%d default=%d%s%s policy_max=%d%s%s device=%s\n",
+                            info.scale, info.requested_scale, info.default_scale,
+                            info.clamp_reason[0] ? " cap=" : "", info.clamp_reason,
                             info.policy_max_scale, info.policy_reason[0] ? " policy=" : "", info.policy_reason,
                             info.device_name);
                     gpu_front_set_backend(&gpu_backend, mgpu);
@@ -771,10 +986,12 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
                 fprintf(stderr, "pc_game: upscaler=metalfx-temporal needs R2 precise vertices; upscaling disabled\n");
             } else {
                 PcMetalGpuInfo info;
-                pc_metal_gpu_set_temporal_inputs(f->gpu, 1);
-                if (!pc_metal_gpu_get_temporal_inputs(f->gpu)) {
-                    fprintf(stderr, "pc_game: upscaler=metalfx-temporal: cannot allocate the auxiliary temporal texture; "
-                                    "upscaling disabled\n");
+                if (pc_metal_gpu_set_temporal_inputs(f->gpu, 1) != 0 ||
+                    !pc_metal_gpu_get_temporal_inputs(f->gpu)) {
+                    pc_metal_gpu_info(f->gpu, &info);
+                    fprintf(stderr, "pc_game: upscaler=metalfx-temporal: cannot allocate the auxiliary temporal texture%s%s%s; "
+                                    "upscaling disabled\n", info.clamp_reason[0] ? " (" : "",
+                            info.clamp_reason[0] ? info.clamp_reason : "", info.clamp_reason[0] ? ")" : "");
                 } else {
                     f->temporal = (PcTemporalState *)calloc(1, sizeof(*f->temporal));
                     if (f->temporal == NULL) {
@@ -789,8 +1006,8 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
                         pc_metal_query_upscaler_caps(&tcaps, PC_UPSCALER_METALFX_TEMPORAL,
                                                      pc_video_upscaler_quality(f->video));
                         trm = tcaps.metalfx_temporal_reactive;
-                        fprintf(stderr, "pc_game: upscaler=metalfx-temporal temporal=1 reactive_mask=%d gpu_scale=%d\n",
-                                trm, info.scale);
+                        fprintf(stderr, "pc_game: upscaler=metalfx-temporal temporal=1 reactive_mask=%d gpu_scale=%d%s%s\n",
+                                trm, info.scale, info.clamp_reason[0] ? " cap=" : "", info.clamp_reason);
                         ok = 1;
                     }
                 }
@@ -856,6 +1073,14 @@ PcFrontend *pc_frontend_start(const PcFrontendOptions *o, const char *root, cons
     }
     active = f;
     atexit(shutdown_video);
+#ifdef PC_IOS
+    pc_lifecycle_reset();
+    if (f->video != NULL) {
+        pc_video_set_lifecycle_callback(f->video, frontend_lifecycle_event, f);
+        pc_lifecycle_set_wait_callback(frontend_lifecycle_wait, f);
+    }
+    pc_ios_audio_session_set_handler(frontend_ios_audio_event, f);
+#endif
     pc_clock_set_vblank_observer(on_vblank);
     pc_hooks_set_pass_observer(on_pass);
     return f;
