@@ -657,7 +657,7 @@ PcCdTimeHook pc_cd_set_time_hook(PcCdTimeHook h) { PcCdTimeHook old = hook; hook
 CARDTEST_SOURCES = [
     "src/pc/card/card_host.c", "src/pc/card/card_path.c", "src/pc/card/card_model.c", "src/pc/card/mcd.c",
     "src/pc/runtime/clock.c", "src/pc/runtime/coro.c", "src/pc/runtime/cpu_time.c", "src/pc/runtime/finalizer.c",
-    "src/pc/runtime/missing.c", "src/pc/runtime/outpath.c", "src/pc/runtime/pad.c", "src/pc/runtime/ps1ram.c",
+    "src/pc/runtime/missing.c", "src/pc/runtime/outpath.c", "src/pc/runtime/pad.c", "src/pc/runtime/pc_log.c", "src/pc/runtime/ps1ram.c",
     "src/pc/runtime/r4.c", "src/pc/runtime/sound_clock.c", "tools/pc/arena_macho.S",
     "src/pc/psyq/libapi.c", "src/pc/psyq/libcard.c", "src/pc/psyq/libetc.c", "src/pc/psyq/libkernel.c",
     "src/pc/cardtest/cardtest.c", "src/pc/cardtest/host_test.c", "src/pc/cardtest/model_test.c",

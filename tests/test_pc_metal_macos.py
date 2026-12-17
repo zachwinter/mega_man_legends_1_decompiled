@@ -195,12 +195,14 @@ int main(void) {
     stubs.write_text('unsigned char g_arena[4];\nunsigned char g_arena_end[4];\n'
                      'void ps1_fatal(const char *fmt, ...) { (void)fmt; __builtin_trap(); }\n')
     obj_s = tmp_path / "stubs.o"
+    obj_log = tmp_path / "pc_log.o"
     front_objs = []
     compile_c(probe, obj_c, [f"-I{sdl_include()}"])
     compile_c(PRESENTER_C, obj_p)
     compile_c(METAL.parent / "temporal.c", obj_t)
     compile_c(ROOT / "src/pc/gte/gte.c", obj_g)
     compile_c(METAL.parent / "cap_policy.c", obj_cap)
+    compile_c(ROOT / "src/pc/runtime/pc_log.c", obj_log)
     compile_c(stubs, obj_s)
     for name in ("gpu_front.c", "flicker.c", "gpu_soft.c", "gpu_classic.c"):
         o = tmp_path / f"{name[:-2]}.o"
@@ -208,7 +210,7 @@ int main(void) {
         front_objs.append(o)
     compile_mm(PRESENTER_MM, obj_m)
     exe = tmp_path / "caps"
-    r = run([CLANGXX, str(obj_c), str(obj_p), str(obj_t), str(obj_g), str(obj_cap), str(obj_s),
+    r = run([CLANGXX, str(obj_c), str(obj_p), str(obj_t), str(obj_g), str(obj_cap), str(obj_log), str(obj_s),
              *[str(o) for o in front_objs], str(obj_m), *libs, *METAL_LIBS, "-lm", "-o", str(exe)])
     assert r.returncode == 0, r.stderr
     p = run([str(exe)])

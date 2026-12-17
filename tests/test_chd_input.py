@@ -27,8 +27,8 @@ def checker(tmp_path_factory):
     from build_libchdr import ARCHIVES
     program = work / "pc_chdcheck"
     run("gcc", "-std=gnu17", "-O2", "-Wall", "-Wextra", "-Werror", "-DVERSION_PC", "-DNON_MATCHING",
-        "-Iinclude", "-Isrc/pc/cd", "-Itools/libchdr/include", "tools/pc/chd_check.c", "src/pc/cd/cd_image.c",
-        "src/pc/cd/sha1.c", *[build / name for name in ARCHIVES], "-lm", "-o", program, cwd=ROOT)
+        "-Iinclude", "-Isrc/pc/cd", "-Isrc/pc/runtime", "-Itools/libchdr/include", "tools/pc/chd_check.c", "src/pc/cd/cd_image.c",
+        "src/pc/runtime/pc_log.c", "src/pc/cd/sha1.c", *[build / name for name in ARCHIVES], "-lm", "-o", program, cwd=ROOT)
     return program
 
 
